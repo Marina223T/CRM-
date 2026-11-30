@@ -1,316 +1,163 @@
 'use client'
 
-import { useMemo } from 'react'
-import { AlertTriangle } from 'lucide-react'
-import type { ProductSellThrough } from '../mock-data'
-import { StatusPill } from '@/ui/design-system/components/StatusPill'
+import { useState, useEffect } from 'react'
+import { AlertTriangle, TrendingUp, ShoppingBag, ArrowDownLeft } from 'lucide-react'
 import { useT } from '@/lib/i18n'
-import { formatCurrencyCompact, formatMonth, formatReportTerm, formatMetricValue } from '@/lib/format'
+import { reportsApi, type SalesDistributionReport } from '@/lib/reports/reports-service'
 import type { ReportFiltersState } from './ReportFilters'
-import { useStore } from '@/data/mock/store'
-import { stockMovementsStore, batchesStore } from '@/data/mock/stockDerived'
-import { productsStore } from '@/data/mock/products'
-import { getAuthoritativeSellInOut } from '@/data/mock/reportingAnalytics'
 
 export interface SellInVsSellOutReportProps {
   filters: ReportFiltersState
 }
 
 export function SellInVsSellOutReport({ filters }: SellInVsSellOutReportProps) {
-  const { t, lang } = useT()
+  const { lang } = useT()
+  const [data, setData] = useState<SalesDistributionReport | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
 
-  const movements = useStore(stockMovementsStore)
-  const batches = useStore(batchesStore)
-  const productCatalog = useStore(productsStore)
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    setError(null)
 
-  const authoritative = useMemo(
-    () => getAuthoritativeSellInOut(filters),
-    [filters, movements, batches, productCatalog]
-  )
+    reportsApi
+      .getSalesDistribution({})
+      .then((res) => {
+        if (!cancelled) {
+          setData(res)
+          setLoading(false)
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : String(err))
+          setLoading(false)
+        }
+      })
 
-  const products = authoritative.products
-  const summaryStats = authoritative.summaryStats
-  const months = authoritative.monthlyTrend
+    return () => {
+      cancelled = true
+    }
+  }, [filters])
 
-  // SVG Area Chart points calculation
-  const maxVal = useMemo(() => {
-    const highest = Math.max(...months.map((m) => Math.max(m.sellIn, m.sellOut)), 1000)
-    return Math.ceil(highest / 100000) * 100000 || 1000000
-  }, [months])
+  if (loading) {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+        <div style={{ height: '100px', borderRadius: '16px', background: 'var(--surface-raised, #f1f5f9)', animation: 'pulse 1.5s infinite' }} />
+        <div style={{ height: '300px', borderRadius: '16px', background: 'var(--surface-raised, #f1f5f9)', animation: 'pulse 1.5s infinite' }} />
+      </div>
+    )
+  }
 
-  const width = 640
-  const height = 220
-  const padLeft = 60
-  const padRight = 20
-  const padBottom = 30
-  const padTop = 20
+  if (error) {
+    return (
+      <div style={{ padding: '24px', borderRadius: '16px', background: 'rgba(225,29,72,0.06)', border: '1px solid rgba(225,29,72,0.2)', color: 'var(--rose, #e11d48)' }}>
+        {error}
+      </div>
+    )
+  }
 
-  const chartW = width - padLeft - padRight
-  const chartH = height - padTop - padBottom
+  const kpis = data?.kpis
+  const sellInQty = parseFloat(kpis?.total_delivered_qty || '0')
+  const sellOutGross = parseFloat(kpis?.sell_out_gross_qty || '0')
+  const sellOutReturns = parseFloat(kpis?.sell_out_returned_qty || '0')
+  const sellOutNet = parseFloat(kpis?.sell_out_net_qty || '0')
 
-  const getX = (idx: number) => padLeft + (idx / Math.max(months.length - 1, 1)) * chartW
-  const getY = (val: number) => padTop + chartH - (val / maxVal) * chartH
-
-  // Sell-in path
-  const sellInCoords = months.map((m, i) => `${getX(i)},${getY(m.sellIn)}`)
-  const sellInAreaD = `M ${getX(0)},${padTop + chartH} L ${sellInCoords.join(' L ')} L ${getX(months.length - 1)},${padTop + chartH} Z`
-  const sellInLineD = `M ${sellInCoords.join(' L ')}`
-
-  // Sell-out path
-  const sellOutCoords = months.map((m, i) => `${getX(i)},${getY(m.sellOut)}`)
-  const sellOutAreaD = `M ${getX(0)},${padTop + chartH} L ${sellOutCoords.join(' L ')} L ${getX(months.length - 1)},${padTop + chartH} Z`
-  const sellOutLineD = `M ${sellOutCoords.join(' L ')}`
+  const sellThroughRate = sellInQty > 0 ? (sellOutNet / sellInQty) * 100 : 0
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-      {/* 3 Summary Capsules */}
+      {/* 3 Summary Stats */}
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
           gap: '16px',
         }}
       >
-        {summaryStats.map((stat) => (
-          <div
-            key={stat.label}
-            className="panel"
-            style={{
-              padding: '20px 24px',
-              borderRadius: '20px',
-              border: '1px solid var(--border-subtle)',
-            }}
-          >
-            <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--muted-text)' }}>
-              {formatReportTerm(stat.label, lang)}
-            </span>
-            <div
-              style={{
-                fontSize: '26px',
-                fontWeight: 700,
-                color: 'var(--heading-text)',
-                margin: '6px 0 2px',
-                fontVariantNumeric: 'tabular-nums',
-              }}
-            >
-              {formatMetricValue(stat.value, lang)}
-            </div>
-            <div
-              style={{
-                fontSize: '12px',
-                fontWeight: 600,
-                color: stat.isPositive ? 'var(--story-em, #3e9a78)' : 'var(--rose-text)',
-              }}
-            >
-              {formatMetricValue(stat.change, lang)}
-            </div>
+        <div className="panel" style={{ padding: '20px 24px', borderRadius: '20px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--ocean, #0284c7)' }}>
+            <TrendingUp size={16} />
+            <span style={{ fontSize: '12px', fontWeight: 600 }}>{lang === 'ar' ? 'توريدات الموزعين (Sell-in)' : 'Wholesale Sell-in Intake'}</span>
           </div>
-        ))}
-      </div>
-
-      {/* Main Chart: Area Chart of Sell-in vs Sell-out */}
-      <div
-        className="panel"
-        style={{
-          padding: '24px',
-          borderRadius: '24px',
-          border: '1px solid var(--border-subtle)',
-        }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            marginBottom: '20px',
-            gap: '12px',
-          }}
-        >
-          <div>
-            <h3 style={{ margin: '0 0 4px', fontSize: '16px', fontWeight: 600, color: 'var(--heading-text)' }}>
-              {t('reports.sellinout.chartTitle')}
-            </h3>
-            <p style={{ margin: 0, fontSize: '13px', color: 'var(--muted-text)' }}>
-              {t('reports.sellinout.chartSubtitle')}
-            </p>
+          <div style={{ fontSize: '26px', fontWeight: 800, color: 'var(--heading-text)', marginTop: '6px' }}>
+            {sellInQty.toLocaleString()} <span style={{ fontSize: '13px', fontWeight: 500, color: 'var(--muted-text)' }}>{lang === 'ar' ? 'وحدة' : 'units'}</span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '16px', fontSize: '12px', color: 'var(--muted-text)' }}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ width: '12px', height: '12px', borderRadius: '3px', background: 'var(--ocean)' }} />
-              {t('reports.sellinout.sellInLegend')}
-            </span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ width: '12px', height: '12px', borderRadius: '3px', background: 'var(--story-em, #3e9a78)' }} />
-              {t('reports.sellinout.sellOutLegend')}
-            </span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ width: '12px', height: '12px', borderRadius: '3px', background: 'var(--rose-bg)', border: '1px solid var(--rose)' }} />
-              {t('reports.sellinout.lowRiskLegend')}
-            </span>
-          </div>
+          <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
+            {lang === 'ar' ? 'الكميات المسلمة فعلياً لمستودعات الموزعين' : 'Confirmed stock delivered to distributors'}
+          </span>
         </div>
 
-        <div style={{ width: '100%', overflowX: 'auto' }}>
-          <div style={{ minWidth: '580px' }}>
-            <svg viewBox={`0 0 ${width} ${height}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
-              <defs>
-                <linearGradient id="sellInGradient" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#3F6593" stopOpacity="0.35" />
-                  <stop offset="100%" stopColor="#3F6593" stopOpacity="0.02" />
-                </linearGradient>
-                <linearGradient id="sellOutGradient" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#3e9a78" stopOpacity="0.3" />
-                  <stop offset="100%" stopColor="#3e9a78" stopOpacity="0.02" />
-                </linearGradient>
-              </defs>
-
-              {/* Grid lines */}
-              {[200000, 400000, 600000, 800000, 1000000].map((val) => {
-                const y = getY(val)
-                return (
-                  <g key={val}>
-                    <line x1={padLeft} y1={y} x2={width - padRight} y2={y} stroke="var(--border-subtle)" strokeDasharray="3 3" />
-                    <text x={padLeft - 10} y={y + 4} textAnchor="end" fontSize="10" fill="var(--muted-text)">
-                      {formatCurrencyCompact(val, 'EGP', lang)}
-                    </text>
-                  </g>
-                )
-              })}
-
-              {/* Sell-in Area & Line */}
-              <path d={sellInAreaD} fill="url(#sellInGradient)" />
-              <path d={sellInLineD} fill="none" stroke="var(--ocean)" strokeWidth="2.5" />
-
-              {/* Sell-out Area & Line */}
-              <path d={sellOutAreaD} fill="url(#sellOutGradient)" />
-              <path d={sellOutLineD} fill="none" stroke="var(--story-em, #3e9a78)" strokeWidth="2.5" />
-
-              {/* Data points & X Labels */}
-              {months.map((m, idx) => {
-                const x = getX(idx)
-                const yIn = getY(m.sellIn)
-                const yOut = getY(m.sellOut)
-                return (
-                  <g key={m.month}>
-                    <circle cx={x} cy={yIn} r="4" fill="var(--ocean)" stroke="var(--card-bg)" strokeWidth="1.5" />
-                    <circle cx={x} cy={yOut} r="4" fill="var(--story-em, #3e9a78)" stroke="var(--card-bg)" strokeWidth="1.5" />
-                    <text x={x} y={height - 8} textAnchor="middle" fontSize="11" fill="var(--muted-text)">
-                      {formatMonth(m.month, lang)}
-                    </text>
-                  </g>
-                )
-              })}
-            </svg>
+        <div className="panel" style={{ padding: '20px 24px', borderRadius: '20px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--emerald, #10b981)' }}>
+            <ShoppingBag size={16} />
+            <span style={{ fontSize: '12px', fontWeight: 600 }}>{lang === 'ar' ? 'صافي صرف الصيدليات (Sell-out)' : 'Net Pharmacy Sell-out'}</span>
           </div>
+          <div style={{ fontSize: '26px', fontWeight: 800, color: 'var(--emerald, #10b981)', marginTop: '6px' }}>
+            {sellOutNet.toLocaleString()} <span style={{ fontSize: '13px', fontWeight: 500, color: 'var(--muted-text)' }}>{lang === 'ar' ? 'وحدة' : 'units'}</span>
+          </div>
+          <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
+            {lang === 'ar' ? `إجمالي المبيعات ${sellOutGross.toLocaleString()} - مرتجعات ${sellOutReturns.toLocaleString()}` : `Gross: ${sellOutGross.toLocaleString()} | Returns: ${sellOutReturns.toLocaleString()}`}
+          </span>
+        </div>
+
+        <div className="panel" style={{ padding: '20px 24px', borderRadius: '20px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--purple-text, #7c3aed)' }}>
+            <ArrowDownLeft size={16} />
+            <span style={{ fontSize: '12px', fontWeight: 600 }}>{lang === 'ar' ? 'معدل السحب والاستهلاك' : 'Sell-Through Velocity'}</span>
+          </div>
+          <div style={{ fontSize: '26px', fontWeight: 800, color: 'var(--purple-text, #7c3aed)', marginTop: '6px' }}>
+            {sellThroughRate.toFixed(1)}%
+          </div>
+          <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
+            {lang === 'ar' ? 'نسبة سحب الصيدليات من مخزون الموزعين' : 'Pharmacy absorption of distributor inventory'}
+          </span>
         </div>
       </div>
 
-      {/* Rounded-row Table with Low Sell-through Highlighted in Rose */}
-      <div
-        className="panel"
-        style={{
-          padding: '20px 24px',
-          borderRadius: '24px',
-          border: '1px solid var(--border-subtle)',
-        }}
-      >
-        <h3 style={{ margin: '0 0 16px', fontSize: '16px', fontWeight: 600, color: 'var(--heading-text)' }}>
-          {t('reports.sellinout.tableTitle')}
+      {/* Product-wise Comparison Table */}
+      <div className="panel" style={{ padding: '20px', borderRadius: '18px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
+        <h3 style={{ fontSize: '15px', fontWeight: 700, margin: '0 0 16px', color: 'var(--heading-text)' }}>
+          {lang === 'ar' ? 'مقارنة التوريد وسحب السوق لكل منتج' : 'Product Sell-in vs. Sell-out Breakdown'}
         </h3>
-
         <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: '0 8px', fontSize: '13px' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
             <thead>
-              <tr style={{ color: 'var(--muted-text)', textAlign: 'start', fontSize: '11px', textTransform: 'uppercase' }}>
-                <th style={{ padding: '8px 12px' }}>{t('reports.sellinout.thProduct')}</th>
-                <th style={{ padding: '8px 12px', textAlign: 'right' }}>{t('reports.sellinout.thSellInUnits')}</th>
-                <th style={{ padding: '8px 12px', textAlign: 'right' }}>{t('reports.sellinout.thSellOutUnits')}</th>
-                <th style={{ padding: '8px 12px', textAlign: 'right' }}>{t('reports.sellinout.thSellThrough')}</th>
-                <th style={{ padding: '8px 12px', textAlign: 'right' }}>{t('reports.sellinout.thMonthsOnHand')}</th>
-                <th style={{ padding: '8px 12px' }}>{t('reports.sellinout.thAssessment')}</th>
+              <tr style={{ borderBottom: '1.5px solid var(--border-subtle, #e2e8f0)', textAlign: 'start' }}>
+                <th style={{ padding: '10px 12px' }}>{lang === 'ar' ? 'المنتج' : 'Product'}</th>
+                <th style={{ padding: '10px 12px', textAlign: 'end' }}>{lang === 'ar' ? 'توريد للموزع (Sell-in)' : 'Sell-in Units'}</th>
+                <th style={{ padding: '10px 12px', textAlign: 'end' }}>{lang === 'ar' ? 'صرف الصيدليات (Sell-out)' : 'Sell-out Net'}</th>
+                <th style={{ padding: '10px 12px', textAlign: 'end' }}>{lang === 'ar' ? 'معدل السحب' : 'Sell-Through'}</th>
               </tr>
             </thead>
             <tbody>
-              {products.length === 0 ? (
+              {data?.by_product.length === 0 ? (
                 <tr>
-                  <td colSpan={6} style={{ textAlign: 'center', padding: '24px', color: 'var(--muted-text)' }}>
-                    No product sell-through data available.
+                  <td colSpan={4} style={{ padding: '24px', textAlign: 'center', color: 'var(--muted-text)' }}>
+                    {lang === 'ar' ? 'لا توجد بيانات للفترة المحددة' : 'No records found for the selected period'}
                   </td>
                 </tr>
               ) : (
-                products.map((p) => (
-                  <tr
-                    key={p.id}
-                    style={{
-                      background: p.isLowSellThrough ? 'var(--rose-bg)' : 'var(--input-bg)',
-                      borderRadius: '14px',
-                      color: p.isLowSellThrough ? 'var(--rose-text)' : 'inherit',
-                    }}
-                  >
-                    <td
-                      style={{
-                        padding: '12px 14px',
-                        fontWeight: 600,
-                        color: p.isLowSellThrough ? 'var(--rose-text)' : 'var(--heading-text)',
-                        borderTopLeftRadius: '14px',
-                        borderBottomLeftRadius: '14px',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        {p.isLowSellThrough && <AlertTriangle style={{ width: '15px', height: '15px', color: 'var(--rose-text)' }} />}
-                        <span>{p.product}</span>
-                      </div>
-                    </td>
-                    <td style={{ padding: '12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
-                      {p.sellInUnits.toLocaleString()}
-                    </td>
-                    <td style={{ padding: '12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
-                      {p.sellOutUnits.toLocaleString()}
-                    </td>
-                    <td style={{ padding: '12px', textAlign: 'right', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
-                      {p.sellThroughRate}%
-                    </td>
-                    <td style={{ padding: '12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
-                      {t('reports.sellinout.monthsUnit', { months: p.monthsOnHand })}
-                    </td>
-                    <td
-                      style={{
-                        padding: '12px 14px',
-                        borderTopRightRadius: '14px',
-                        borderBottomRightRadius: '14px',
-                      }}
-                    >
-                      {p.isLowSellThrough ? (
-                        <span
-                          style={{
-                            fontSize: '11px',
-                            fontWeight: 600,
-                            padding: '4px 8px',
-                            borderRadius: '8px',
-                            background: 'rgba(217, 121, 139, 0.2)',
-                            color: 'var(--rose-text)',
-                          }}
-                        >
-                          {t('reports.sellinout.lowRiskBadge', { notice: p.statusNotice || '' })}
+                data?.by_product.map((p) => {
+                  const pIn = parseFloat(p.delivered_qty)
+                  const pOut = parseFloat(p.sell_out_net_qty)
+                  const pRate = pIn > 0 ? (pOut / pIn) * 100 : 0
+                  return (
+                    <tr key={p.product_id} style={{ borderBottom: '1px solid var(--border-subtle, #f1f5f9)' }}>
+                      <td style={{ padding: '12px', fontWeight: 600 }}>{p.product_name}</td>
+                      <td style={{ padding: '12px', textAlign: 'end' }}>{pIn.toLocaleString()}</td>
+                      <td style={{ padding: '12px', textAlign: 'end', fontWeight: 600, color: 'var(--emerald, #10b981)' }}>
+                        {pOut.toLocaleString()}
+                      </td>
+                      <td style={{ padding: '12px', textAlign: 'end', fontWeight: 700 }}>
+                        <span style={{ padding: '2px 8px', borderRadius: '4px', background: pRate >= 80 ? 'rgba(16,185,129,0.1)' : 'rgba(2,132,199,0.1)', color: pRate >= 80 ? 'var(--emerald, #10b981)' : 'var(--ocean, #0284c7)' }}>
+                          {pRate.toFixed(1)}%
                         </span>
-                      ) : (
-                        <span
-                          style={{
-                            fontSize: '11px',
-                            fontWeight: 600,
-                            padding: '4px 8px',
-                            borderRadius: '8px',
-                            background: 'var(--green-bg)',
-                            color: 'var(--green-text)',
-                          }}
-                        >
-                          {t('reports.sellinout.healthyBadge', { months: p.monthsOnHand })}
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                    </tr>
+                  )
+                })
               )}
             </tbody>
           </table>

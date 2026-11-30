@@ -304,11 +304,11 @@ export function BUMDashboard({
       <div
         className="dashboard-card-section"
         style={{
-          background: '#FFFFFF',
+          background: 'var(--surface, #FFFFFF)',
           borderRadius: '20px',
-          border: '1.5px solid #E2E8F0',
+          border: '1.5px solid var(--border-soft, #E2E8F0)',
           padding: '24px',
-          boxShadow: '0 2px 12px rgba(15, 23, 42, 0.03)',
+          boxShadow: 'var(--card-shadow, 0 2px 12px rgba(15, 23, 42, 0.03))',
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px', flexWrap: 'wrap', gap: '10px' }}>
@@ -414,11 +414,11 @@ export function BUMDashboard({
         <div
           className="dashboard-card-section"
           style={{
-            background: '#FFFFFF',
+            background: 'var(--surface, #FFFFFF)',
             borderRadius: '20px',
-            border: '1.5px solid #E2E8F0',
+            border: '1.5px solid var(--border-soft, #E2E8F0)',
             padding: '24px',
-            boxShadow: '0 2px 12px rgba(15, 23, 42, 0.03)',
+            boxShadow: 'var(--card-shadow, 0 2px 12px rgba(15, 23, 42, 0.03))',
             display: 'flex',
             flexDirection: 'column',
             justifyContent: 'flex-start',

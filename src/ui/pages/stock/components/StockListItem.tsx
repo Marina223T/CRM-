@@ -7,7 +7,7 @@ import type { DerivedProductStock } from '@/data/mock/stockDerived'
 
 export interface StockListItemProps {
   item: StockProductRecord
-  derived?: DerivedProductStock
+  derived?: Partial<DerivedProductStock>
   onClick: () => void
 }
 
@@ -20,6 +20,8 @@ export function StockListItem({ item, derived, onClick }: StockListItemProps) {
   const in_market = derived?.in_market ?? Math.max(0, sell_in - sell_out)
   const sell_through = derived?.sell_through_pct ?? Math.round((sell_out / sell_in) * 100)
   const total = Math.max(1, received)
+  const expiredCount = derived?.expired_qty ?? 0
+  const expiringCount = derived?.expiring_90d_qty ?? 0
 
   const pctSold = Math.min(100, Math.round((sell_out / total) * 100))
   const pctMarket = Math.min(100 - pctSold, Math.round((in_market / total) * 100))
@@ -57,7 +59,7 @@ export function StockListItem({ item, derived, onClick }: StockListItemProps) {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          {derived && derived.expired_qty > 0 && (
+          {expiredCount > 0 && (
             <span
               style={{
                 fontSize: '11px',
@@ -68,10 +70,10 @@ export function StockListItem({ item, derived, onClick }: StockListItemProps) {
                 color: '#ffffff',
               }}
             >
-              {t('stock.list.expiredCount', { count: derived.expired_qty.toLocaleString() })}
+              {t('stock.list.expiredCount', { count: expiredCount.toLocaleString() })}
             </span>
           )}
-          {derived && derived.expiring_90d_qty > 0 && (
+          {expiringCount > 0 && (
             <span
               style={{
                 fontSize: '11px',
@@ -86,10 +88,10 @@ export function StockListItem({ item, derived, onClick }: StockListItemProps) {
               }}
             >
               <AlertTriangle size={12} />
-              {t('stock.list.expiringCount', { count: derived.expiring_90d_qty.toLocaleString() })}
+              {t('stock.list.expiringCount', { count: expiringCount.toLocaleString() })}
             </span>
           )}
-          <StatusPill status={derived && derived.expiring_90d_qty > 0 ? 'Low stock' : item.status} />
+          <StatusPill status={expiringCount > 0 ? 'Low stock' : item.status} />
           <ChevronRight />
         </div>
       </div>
@@ -102,7 +104,7 @@ export function StockListItem({ item, derived, onClick }: StockListItemProps) {
             height: '8px',
             borderRadius: '99px',
             overflow: 'hidden',
-            background: 'var(--surface-raised, rgba(0,0,0,0.06))',
+            background: 'rgba(128, 140, 160, 0.22)',
             width: '100%',
           }}
         >
@@ -134,27 +136,39 @@ export function StockListItem({ item, derived, onClick }: StockListItemProps) {
         }}
       >
         <div>
-          <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px' }}>{t('stock.list.received')}</span>
-          <strong style={{ fontSize: '13px' }}>{received.toLocaleString()}</strong>
+          <span style={{ color: 'var(--text-secondary, #94a3b8)', display: 'block', fontSize: '11px', fontWeight: 500 }}>
+            {t('stock.list.received')}
+          </span>
+          <strong style={{ fontSize: '13px', color: 'var(--heading-text)' }}>{received.toLocaleString()}</strong>
         </div>
         <div>
-          <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px' }}>{t('stock.list.soldToCustomersSellIn')}</span>
-          <strong style={{ fontSize: '13px', color: 'var(--link-text, var(--ocean))' }}>{sell_in.toLocaleString()}</strong>
+          <span style={{ color: 'var(--text-secondary, #94a3b8)', display: 'block', fontSize: '11px', fontWeight: 500 }}>
+            {t('stock.list.soldToCustomersSellIn')}
+          </span>
+          <strong style={{ fontSize: '13px', color: 'var(--link-text, var(--sky, #0284c7))' }}>{sell_in.toLocaleString()}</strong>
         </div>
         <div>
-          <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px' }}>{t('stock.list.soldByCustomersSellOut')}</span>
+          <span style={{ color: 'var(--text-secondary, #94a3b8)', display: 'block', fontSize: '11px', fontWeight: 500 }}>
+            {t('stock.list.soldByCustomersSellOut')}
+          </span>
           <strong style={{ fontSize: '13px', color: 'var(--green-text, #16a34a)' }}>{sell_out.toLocaleString()}</strong>
         </div>
         <div>
-          <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px' }}>{t('stock.list.inWarehouseNow')}</span>
+          <span style={{ color: 'var(--text-secondary, #94a3b8)', display: 'block', fontSize: '11px', fontWeight: 500 }}>
+            {t('stock.list.inWarehouseNow')}
+          </span>
           <strong style={{ fontSize: '13px', color: 'var(--amber-text, #d97706)' }}>{in_warehouse.toLocaleString()}</strong>
         </div>
         <div>
-          <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px' }}>{t('stock.list.stillInMarket')}</span>
-          <strong style={{ fontSize: '13px' }}>{in_market.toLocaleString()}</strong>
+          <span style={{ color: 'var(--text-secondary, #94a3b8)', display: 'block', fontSize: '11px', fontWeight: 500 }}>
+            {t('stock.list.stillInMarket')}
+          </span>
+          <strong style={{ fontSize: '13px', color: 'var(--heading-text)' }}>{in_market.toLocaleString()}</strong>
         </div>
         <div>
-          <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px' }}>{t('stock.list.sellThroughPct')}</span>
+          <span style={{ color: 'var(--text-secondary, #94a3b8)', display: 'block', fontSize: '11px', fontWeight: 500 }}>
+            {t('stock.list.sellThroughPct')}
+          </span>
           <strong style={{ fontSize: '13px', color: sell_through >= 70 ? 'var(--green-text, #16a34a)' : 'var(--amber-text, #d97706)' }}>
             {sell_through}%
           </strong>

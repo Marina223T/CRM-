@@ -1,804 +1,349 @@
 'use client'
 
 import { useState, useEffect, useMemo } from 'react'
-import { X, CheckCircle2, AlertTriangle, Calculator, FileText, Calendar, Building, CreditCard, User, Hash } from 'lucide-react'
+import { X, CheckCircle2, AlertTriangle, Calculator, FileText, Calendar, Building, User, Hash } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
-import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { useT } from '@/lib/i18n'
 import { formatCurrency } from '@/lib/format'
-import {
-  type CollectionInvoice,
-  type PaymentRecord,
-  type PaymentMethod,
-  type InvoiceAllocation,
-  getInvoicePaymentSummary,
-} from '@/data/mock/cash-in'
-import { getSystemCurrentDate } from '@/lib/dateUtils'
+import { cashInApi } from '@/lib/cash-in/cash-in-service'
+import type { CashReceiptRecord } from '@/lib/cash-in/cash-in-service'
+import { invoiceApi } from '@/lib/invoices/invoice-service'
+import type { InvoiceRecord } from '@/lib/invoices/invoice-service'
 
 export interface RecordCollectionDrawerProps {
   isOpen: boolean
   onClose: () => void
-  onSave: (paymentData: Omit<PaymentRecord, 'id' | 'created_at' | 'status'>) => void
-  invoices: CollectionInvoice[]
-  allPayments: PaymentRecord[]
-  availableCustomers: { id: string; name: string; name_ar?: string }[]
-  currentUserName?: string
-  role?: 'admin' | 'rep'
-  preselectedCustomerId?: string | null
+  onReceiptCreated: (receipt: CashReceiptRecord) => void
+  preselectedDistributorId?: string | null
+  lang?: 'en' | 'ar'
+}
+
+interface AllocationEntry {
+  invoiceId: string
+  invoiceNumber: string
+  invoiceTotal: string
+  remainingReceivable: string
+  allocated: string  // user-entered amount string
 }
 
 export function RecordCollectionDrawer({
   isOpen,
   onClose,
-  onSave,
-  invoices,
-  allPayments,
-  availableCustomers,
-  currentUserName = 'Alex Morgan',
-  role = 'admin',
-  preselectedCustomerId = null,
+  onReceiptCreated,
+  preselectedDistributorId = null,
+  lang = 'en',
 }: RecordCollectionDrawerProps) {
-  const { t, lang } = useT()
+  const { t } = useT()
 
-  // Form State
-  const [selectedCustomerId, setSelectedCustomerId] = useState<string>('')
-  const [paymentDate, setPaymentDate] = useState<string>(getSystemCurrentDate())
+  // Form state
+  const [distributorId, setDistributorId] = useState<string>(preselectedDistributorId || '')
+  const [receiptDate, setReceiptDate] = useState<string>(new Date().toISOString().split('T')[0])
   const [amountReceived, setAmountReceived] = useState<string>('')
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash')
-  const [referenceNumber, setReferenceNumber] = useState<string>('')
-  const [receivedBy, setReceivedBy] = useState<string>(currentUserName)
   const [notes, setNotes] = useState<string>('')
 
-  // Map of invoiceId -> allocated amount string
+  // Data fetching state
+  const [distributors, setDistributors] = useState<{ id: string; name: string }[]>([])
+  const [distributorsLoading, setDistributorsLoading] = useState(false)
+  const [invoices, setInvoices] = useState<InvoiceRecord[]>([])
+  const [invoicesLoading, setInvoicesLoading] = useState(false)
+
+  // Allocations: map of invoice_id -> amount string
   const [allocations, setAllocations] = useState<Record<string, string>>({})
+
+  const [submitting, setSubmitting] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
-  // Initialize or reset when drawer opens
+  // Reset on open
   useEffect(() => {
     if (isOpen) {
-      const initialCust = preselectedCustomerId || availableCustomers[0]?.id || ''
-      setSelectedCustomerId(initialCust)
-      setPaymentDate(getSystemCurrentDate())
+      setDistributorId(preselectedDistributorId || '')
+      setReceiptDate(new Date().toISOString().split('T')[0])
       setAmountReceived('')
-      setPaymentMethod('Cash')
-      setReferenceNumber('')
-      setReceivedBy(currentUserName)
       setNotes('')
       setAllocations({})
       setErrorMessage(null)
     }
-  }, [isOpen, preselectedCustomerId, availableCustomers, currentUserName])
+  }, [isOpen, preselectedDistributorId])
 
-  // Get customer object
-  const currentCustomer = useMemo(() => {
-    return availableCustomers.find((c) => c.id === selectedCustomerId)
-  }, [availableCustomers, selectedCustomerId])
+  // Load distributors on mount
+  useEffect(() => {
+    if (!isOpen) return
+    setDistributorsLoading(true)
+    cashInApi.getDistributorSummary()
+      .then(data => {
+        setDistributors(data.items.map(d => ({ id: d.distributor_id, name: d.distributor_name })))
+      })
+      .catch(() => {
+        // Fallback: try fetching from invoices endpoint
+      })
+      .finally(() => setDistributorsLoading(false))
+  }, [isOpen])
 
-  // Get outstanding invoices for the selected customer
-  const customerInvoices = useMemo(() => {
-    if (!selectedCustomerId) return []
-    return invoices
-      .filter((inv) => inv.customerId === selectedCustomerId || inv.warehouseId === selectedCustomerId)
-      .map((inv) => getInvoicePaymentSummary(inv, allPayments))
-      .filter((summary) => summary.remainingBalance > 0)
-  }, [invoices, allPayments, selectedCustomerId])
+  // Load outstanding invoices for selected distributor
+  useEffect(() => {
+    if (!distributorId || !isOpen) {
+      setInvoices([])
+      setAllocations({})
+      return
+    }
+    setInvoicesLoading(true)
+    invoiceApi.getInvoices({ distributor_id: distributorId, status: 'issued', page_size: 100 })
+      .then((data: { items: InvoiceRecord[] }) => {
+        // Include issued, partially_credited, partially_paid
+        const outstanding = data.items.filter((inv: InvoiceRecord) =>
+          ['issued', 'partially_credited', 'partially_paid'].includes(inv.status) &&
+          Number(inv.remaining_receivable) > 0
+        )
+        setInvoices(outstanding)
+        setAllocations({})
+      })
+      .catch(() => setInvoices([]))
+      .finally(() => setInvoicesLoading(false))
+  }, [distributorId, isOpen])
 
-  // Total allocated numeric sum
+  // Also load partially_paid and partially_credited invoices
+  useEffect(() => {
+    if (!distributorId || !isOpen) return
+    // Fetch all relevant statuses
+    Promise.all([
+      invoiceApi.getInvoices({ distributor_id: distributorId, status: 'partially_credited', page_size: 100 }),
+      invoiceApi.getInvoices({ distributor_id: distributorId, status: 'partially_paid', page_size: 100 }),
+    ]).then(([creditedData, paidData]: [{ items: InvoiceRecord[] }, { items: InvoiceRecord[] }]) => {
+      const extra = [...creditedData.items, ...paidData.items].filter(
+        (inv: InvoiceRecord) => Number(inv.remaining_receivable) > 0
+      )
+      setInvoices(prev => {
+        const ids = new Set(prev.map(i => i.id))
+        const merged = [...prev, ...extra.filter(i => !ids.has(i.id))]
+        return merged.sort((a, b) => a.invoice_number.localeCompare(b.invoice_number))
+      })
+    }).catch(() => {})
+  }, [distributorId, isOpen])
+
   const totalAllocated = useMemo(() => {
-    let sum = 0
-    Object.values(allocations).forEach((val) => {
+    return Object.values(allocations).reduce((sum, val) => {
       const n = parseFloat(val)
-      if (!isNaN(n) && n > 0) {
-        sum += n
-      }
-    })
-    return Math.round(sum * 100) / 100
+      return isNaN(n) || n <= 0 ? sum : sum + n
+    }, 0)
   }, [allocations])
 
   const targetAmount = parseFloat(amountReceived) || 0
   const unallocatedDifference = Math.round((targetAmount - totalAllocated) * 100) / 100
   const isBalanced = targetAmount > 0 && Math.abs(unallocatedDifference) < 0.01
 
-  // Handle allocation change for an individual invoice
-  const handleAllocationChange = (invId: string, maxBalance: number, val: string) => {
-    setErrorMessage(null)
-    if (val === '') {
-      const copy = { ...allocations }
-      delete copy[invId]
-      setAllocations(copy)
-      return
-    }
-
-    const num = parseFloat(val)
-    if (isNaN(num)) return
-
-    if (num < 0) {
-      setErrorMessage(lang === 'ar' ? 'لا يمكن إدخال مبالغ سالبة' : 'Negative allocations are not permitted')
-      return
-    }
-
-    // Prevent allocation from exceeding the invoice's remaining balance
-    if (num > maxBalance) {
-      setErrorMessage(
-        lang === 'ar'
-          ? `لا يمكن أن يتجاوز المبلغ المخصص رصيد الفاتورة المتبقي (${formatCurrency(maxBalance, 'EGP', lang)})`
-          : `Allocation cannot exceed remaining invoice balance (${formatCurrency(maxBalance, 'EGP', lang)})`,
-      )
-      setAllocations({
-        ...allocations,
-        [invId]: String(targetAmount > 0 ? Math.min(maxBalance, targetAmount) : maxBalance),
-      })
-      return
-    }
-
-    // Prevent allocation from exceeding the total received amount
-    if (targetAmount > 0 && num > targetAmount) {
-      setErrorMessage(
-        lang === 'ar'
-          ? `لا يمكن أن يتجاوز المبلغ المخصص إجمالي المبلغ المستلم (${formatCurrency(targetAmount, 'EGP', lang)})`
-          : `Allocation cannot exceed total received payment (${formatCurrency(targetAmount, 'EGP', lang)})`,
-      )
-      setAllocations({
-        ...allocations,
-        [invId]: String(Math.min(maxBalance, targetAmount)),
-      })
-      return
-    }
-
-    setAllocations({
-      ...allocations,
-      [invId]: val,
-    })
-  }
-
-  // Quick auto-allocate button ("Pay Full Balance" shortcut)
-  // Requirement 9: Must never allocate more than the unallocated received amount.
-  // Allocates the smaller of the invoice's remaining balance and the available payment amount.
-  const handleAutoAllocate = (invId: string, remainingBalance: number) => {
-    setErrorMessage(null)
-
-    if (targetAmount <= 0) {
-      setErrorMessage(
-        lang === 'ar'
-          ? 'يرجى إدخال المبلغ المستلم أولاً لتخصيص الدفعات.'
-          : 'Please enter the received payment amount first before allocating.',
-      )
-      return
-    }
-
-    const currentAlloc = parseFloat(allocations[invId]) || 0
-    const currentTotalWithoutThis = totalAllocated - currentAlloc
-    const availableFromTarget = Math.max(0, Math.round((targetAmount - currentTotalWithoutThis) * 100) / 100)
-
-    if (availableFromTarget <= 0) {
-      setErrorMessage(
-        lang === 'ar'
-          ? 'تم استنفاد كامل المبلغ المستلم بالفعل. قم بزيادة المبلغ المستلم لتخصيص دفعات إضافية.'
-          : 'Total received payment is already fully allocated. Increase the received amount to allocate more.',
-      )
-      return
-    }
-
-    // Allocate the smaller of invoice balance and available payment funds
-    const toAllocate = Math.min(remainingBalance, availableFromTarget)
-
-    setAllocations({
-      ...allocations,
-      [invId]: String(toAllocate),
-    })
-  }
-
-  // Auto-fill reference placeholder for Cash
-  useEffect(() => {
-    if (!referenceNumber) {
-      setReferenceNumber(`CSH-${Math.floor(1000 + Math.random() * 9000)}`)
-    }
-  }, [referenceNumber])
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault()
-    setErrorMessage(null)
-
-    if (!selectedCustomerId) {
-      setErrorMessage(lang === 'ar' ? 'يرجى اختيار العميل أو المستودع' : 'Please select a customer or warehouse')
-      return
-    }
-
-    if (targetAmount <= 0) {
-      setErrorMessage(lang === 'ar' ? 'يرجى إدخال مبلغ دفع صالح' : 'Please enter a valid payment amount')
-      return
-    }
-
-    if (!isBalanced) {
-      setErrorMessage(
-        lang === 'ar'
-          ? `إجمالي المبالغ المخصصة (${formatCurrency(totalAllocated, 'EGP', lang)}) يجب أن يتطابق تماماً مع المبلغ المستلم (${formatCurrency(targetAmount, 'EGP', lang)})`
-          : `Total allocated (${formatCurrency(totalAllocated, 'EGP', lang)}) must exactly equal received amount (${formatCurrency(targetAmount, 'EGP', lang)})`,
-      )
-      return
-    }
-
-    const allocationItems: InvoiceAllocation[] = []
-    Object.entries(allocations).forEach(([invId, amtStr]) => {
-      const amt = parseFloat(amtStr)
-      if (!isNaN(amt) && amt > 0) {
-        const invSummary = customerInvoices.find((s) => s.invoice.id === invId)
-        if (invSummary) {
-          allocationItems.push({
-            invoiceId: invId,
-            invoiceNumber: invSummary.invoice.invoiceNumber,
-            allocatedAmount: amt,
-            invoiceOriginalAmount: invSummary.invoice.originalAmount,
-          })
-        }
+  const handleAutoAllocate = () => {
+    let remaining = targetAmount
+    const newAllocations: Record<string, string> = {}
+    for (const inv of invoices) {
+      if (remaining <= 0) break
+      const max = Math.min(remaining, Number(inv.remaining_receivable))
+      if (max > 0) {
+        newAllocations[inv.id] = max.toFixed(2)
+        remaining -= max
       }
-    })
-
-    if (allocationItems.length === 0) {
-      setErrorMessage(lang === 'ar' ? 'يرجى تخصيص دفعة لفاتورة واحدة على الأقل' : 'Please allocate payment to at least one invoice')
-      return
     }
+    setAllocations(newAllocations)
+  }
 
-    onSave({
-      receiptNumber: '', // store auto-generates
-      customerId: selectedCustomerId,
-      customerName: currentCustomer?.name || 'Customer',
-      customerName_ar: currentCustomer?.name_ar,
-      paymentDate,
-      amount: targetAmount,
-      paymentMethod,
-      referenceNumber: referenceNumber.trim() || `REF-${Date.now()}`,
-      receivedBy: role === 'rep' ? currentUserName : receivedBy,
-      notes: notes.trim(),
-      allocations: allocationItems,
-    })
+  const handleSubmit = async () => {
+    setErrorMessage(null)
+    if (!distributorId) { setErrorMessage(lang === 'ar' ? 'الرجاء اختيار الموزع' : 'Please select a distributor'); return }
+    if (!receiptDate) { setErrorMessage(lang === 'ar' ? 'الرجاء تحديد التاريخ' : 'Please select a receipt date'); return }
+    if (targetAmount <= 0) { setErrorMessage(lang === 'ar' ? 'المبلغ يجب أن يكون أكبر من صفر' : 'Amount must be greater than zero'); return }
+    if (!isBalanced) { setErrorMessage(lang === 'ar' ? `يجب أن يساوي إجمالي التوزيع مبلغ الإيصال (الفرق: ${unallocatedDifference.toFixed(2)} ج.م)` : `Total allocations must equal receipt amount (difference: ${unallocatedDifference.toFixed(2)} EGP)`); return }
 
-    onClose()
+    const allocationList = Object.entries(allocations)
+      .filter(([, v]) => parseFloat(v) > 0)
+      .map(([invoice_id, allocated_amount]) => ({
+        invoice_id,
+        allocated_amount: parseFloat(allocated_amount).toFixed(2),
+      }))
+
+    if (allocationList.length === 0) { setErrorMessage(lang === 'ar' ? 'يجب توزيع المبلغ على فاتورة واحدة على الأقل' : 'Must allocate to at least one invoice'); return }
+
+    setSubmitting(true)
+    try {
+      const receipt = await cashInApi.createReceipt({
+        distributor_id: distributorId,
+        receipt_date: receiptDate,
+        amount: targetAmount.toFixed(2),
+        allocations: allocationList,
+        notes: notes.trim() || undefined,
+        idempotency_key: `${distributorId}-${receiptDate}-${Date.now()}`,
+      })
+      onReceiptCreated(receipt)
+      onClose()
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'An error occurred'
+      setErrorMessage(msg)
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   if (!isOpen) return null
 
   return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 9999,
-        background: 'rgba(15, 23, 42, 0.55)',
-        backdropFilter: 'blur(4px)',
-        display: 'flex',
-        justifyContent: 'flex-end',
-      }}
-    >
-      <div
-        className="drawer-panel"
-        style={{
-          width: '100%',
-          maxWidth: '680px',
-          height: '100%',
-          background: 'var(--card-bg, #ffffff)',
-          boxShadow: 'var(--shadow-raised, -8px 0 32px rgba(0,0,0,0.18))',
-          display: 'flex',
-          flexDirection: 'column',
-          overflow: 'hidden',
-          animation: 'slideInRight 0.22s ease-out',
-        }}
-      >
+    <div style={{ position: 'fixed', inset: 0, zIndex: 9999, background: 'rgba(15,23,42,0.55)', backdropFilter: 'blur(4px)', display: 'flex', justifyContent: 'flex-end' }}>
+      <div className="drawer-panel" style={{ width: '100%', maxWidth: '560px', height: '100%', background: 'var(--card-bg,#ffffff)', boxShadow: 'var(--shadow-raised,-8px 0 32px rgba(0,0,0,0.18))', display: 'flex', flexDirection: 'column', overflow: 'hidden', animation: 'slideInRight 0.22s ease-out' }}>
         {/* Header */}
-        <div
-          style={{
-            padding: '20px 24px',
-            borderBottom: '1px solid var(--border-card, #e2e8f0)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            background: 'var(--surface-raised, #f8fafc)',
-          }}
-        >
+        <div style={{ padding: '20px 24px', borderBottom: '1px solid var(--border-card,#e2e8f0)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <div>
-            <h2 style={{ fontSize: '18px', fontWeight: 700, color: 'var(--heading-text)', margin: 0 }}>
-              {t('cashIn.drawer.recordTitle')}
-            </h2>
-            <p style={{ fontSize: '12.5px', color: 'var(--muted-text)', margin: '4px 0 0 0' }}>
-              {t('cashIn.drawer.recordSubtitle')}
-            </p>
+            <h2 style={{ margin: 0, fontSize: '17px', fontWeight: 800 }}>{lang === 'ar' ? 'تسجيل تحصيل نقدي' : 'Record Cash Collection'}</h2>
+            <p style={{ margin: '4px 0 0', fontSize: '12px', color: 'var(--muted-text)' }}>{lang === 'ar' ? 'نقد فقط — مدعوم من قاعدة البيانات' : 'Cash only — PostgreSQL backed'}</p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            style={{
-              border: 0,
-              background: 'transparent',
-              color: 'var(--muted-text)',
-              cursor: 'pointer',
-              padding: '6px',
-              borderRadius: '8px',
-            }}
-          >
-            <X size={20} />
+          <button type="button" onClick={onClose} style={{ border: 0, background: 'transparent', cursor: 'pointer', color: 'var(--muted-text)' }}>
+            <X size={22} />
           </button>
         </div>
 
-        {/* Form Body */}
-        <form
-          onSubmit={handleSubmit}
-          style={{
-            flex: 1,
-            overflowY: 'auto',
-            padding: '24px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '22px',
-          }}
-        >
+        {/* Body */}
+        <div style={{ flex: 1, overflowY: 'auto', padding: '24px' }}>
           {errorMessage && (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '10px',
-                padding: '12px 16px',
-                borderRadius: '12px',
-                background: 'rgba(225, 29, 72, 0.1)',
-                border: '1px solid rgba(225, 29, 72, 0.25)',
-                color: 'var(--rose, #e11d48)',
-                fontSize: '13px',
-              }}
-            >
-              <AlertTriangle size={18} style={{ flexShrink: 0 }} />
-              <span>{errorMessage}</span>
+            <div style={{ padding: '10px 14px', borderRadius: '10px', background: 'rgba(225,29,72,0.07)', border: '1px solid rgba(225,29,72,0.25)', color: 'var(--rose,#e11d48)', fontSize: '13px', marginBottom: '16px', display: 'flex', gap: '8px', alignItems: 'flex-start' }}>
+              <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+              {errorMessage}
             </div>
           )}
 
-          {/* Section 1: Payment Details */}
-          <div
-            style={{
-              padding: '18px',
-              borderRadius: '16px',
-              border: '1px solid var(--border-card, #e2e8f0)',
-              background: 'var(--card-bg, #ffffff)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '16px',
-            }}
-          >
-            <strong style={{ fontSize: '14.5px', color: 'var(--heading-text)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <CreditCard size={17} style={{ color: 'var(--sky, #0284c7)' }} />
-              <span>{lang === 'ar' ? 'بيانات التحصيل والدفع' : 'Payment Information'}</span>
-            </strong>
-
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '14px' }}>
-              {/* Customer Selector */}
-              <div>
-                <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, color: 'var(--muted-text)', marginBottom: '6px' }}>
-                  {t('cashIn.drawer.customerSelect')} <span style={{ color: 'var(--rose)' }}>*</span>
-                </label>
-                <div style={{ position: 'relative' }}>
-                  <Building size={15} style={{ position: 'absolute', top: '50%', transform: 'translateY(-50%)', insetInlineStart: '12px', color: 'var(--muted-text)' }} />
-                  <select
-                    value={selectedCustomerId}
-                    onChange={(e) => {
-                      setSelectedCustomerId(e.target.value)
-                      setAllocations({})
-                      setErrorMessage(null)
-                    }}
-                    required
-                    style={{
-                      width: '100%',
-                      height: '42px',
-                      paddingInlineStart: '36px',
-                      paddingInlineEnd: '12px',
-                      borderRadius: '12px',
-                      border: '1px solid var(--border-input, #cbd5e1)',
-                      background: 'var(--card-bg, #ffffff)',
-                      color: 'var(--heading-text)',
-                      fontSize: '13.5px',
-                    }}
-                  >
-                    {availableCustomers.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {lang === 'ar' && c.name_ar ? c.name_ar : c.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {/* Payment Date */}
-              <div>
-                <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, color: 'var(--muted-text)', marginBottom: '6px' }}>
-                  {t('cashIn.drawer.paymentDate')} <span style={{ color: 'var(--rose)' }}>*</span>
-                </label>
-                <div style={{ position: 'relative' }}>
-                  <Calendar size={15} style={{ position: 'absolute', top: '50%', transform: 'translateY(-50%)', insetInlineStart: '12px', color: 'var(--muted-text)' }} />
-                  <input
-                    type="date"
-                    value={paymentDate}
-                    onChange={(e) => setPaymentDate(e.target.value)}
-                    required
-                    style={{
-                      width: '100%',
-                      height: '42px',
-                      paddingInlineStart: '36px',
-                      paddingInlineEnd: '12px',
-                      borderRadius: '12px',
-                      border: '1px solid var(--border-input, #cbd5e1)',
-                      background: 'var(--card-bg, #ffffff)',
-                      color: 'var(--heading-text)',
-                      fontSize: '13.5px',
-                    }}
-                  />
-                </div>
-              </div>
-
-              {/* Total Amount Received */}
-              <div>
-                <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, color: 'var(--muted-text)', marginBottom: '6px' }}>
-                  {t('cashIn.drawer.amountReceived')} <span style={{ color: 'var(--rose)' }}>*</span>
-                </label>
-                <div style={{ position: 'relative' }}>
-                  <Calculator size={15} style={{ position: 'absolute', top: '50%', transform: 'translateY(-50%)', insetInlineStart: '12px', color: 'var(--sky, #0284c7)' }} />
-                  <input
-                    type="number"
-                    min="1"
-                    step="any"
-                    placeholder="e.g. 15000"
-                    value={amountReceived}
-                    onChange={(e) => {
-                      setAmountReceived(e.target.value)
-                      setErrorMessage(null)
-                    }}
-                    required
-                    style={{
-                      width: '100%',
-                      height: '42px',
-                      paddingInlineStart: '36px',
-                      paddingInlineEnd: '12px',
-                      borderRadius: '12px',
-                      border: '1.5px solid var(--sky, #0284c7)',
-                      background: 'var(--card-bg, #ffffff)',
-                      color: 'var(--heading-text)',
-                      fontSize: '14.5px',
-                      fontWeight: 700,
-                    }}
-                  />
-                </div>
-              </div>
-
-              {/* Payment Method */}
-              <div>
-                <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, color: 'var(--muted-text)', marginBottom: '6px' }}>
-                  {t('cashIn.drawer.paymentMethod')}
-                </label>
-                <div
-                  style={{
-                    height: '42px',
-                    borderRadius: '12px',
-                    border: '1.5px solid var(--sky, #0284c7)',
-                    background: 'rgba(2, 132, 199, 0.08)',
-                    color: 'var(--sky, #0284c7)',
-                    fontSize: '13px',
-                    fontWeight: 700,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '8px',
-                  }}
-                >
-                  <CreditCard size={15} />
-                  <span>{lang === 'ar' ? 'نقداً (Cash)' : 'Cash Only'}</span>
-                </div>
-              </div>
-
-              {/* Reference Number */}
-              <div>
-                <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, color: 'var(--muted-text)', marginBottom: '6px' }}>
-                  {t('cashIn.drawer.referenceNumber')}
-                </label>
-                <div style={{ position: 'relative' }}>
-                  <Hash size={15} style={{ position: 'absolute', top: '50%', transform: 'translateY(-50%)', insetInlineStart: '12px', color: 'var(--muted-text)' }} />
-                  <input
-                    type="text"
-                    value={referenceNumber}
-                    onChange={(e) => setReferenceNumber(e.target.value)}
-                    placeholder="e.g. CSH-2401, CIB-TRX-8821..."
-                    style={{
-                      width: '100%',
-                      height: '42px',
-                      paddingInlineStart: '36px',
-                      paddingInlineEnd: '12px',
-                      borderRadius: '12px',
-                      border: '1px solid var(--border-input, #cbd5e1)',
-                      background: 'var(--card-bg, #ffffff)',
-                      color: 'var(--heading-text)',
-                      fontSize: '13px',
-                    }}
-                  />
-                </div>
-              </div>
-
-              {/* Received By */}
-              <div>
-                <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, color: 'var(--muted-text)', marginBottom: '6px' }}>
-                  {t('cashIn.drawer.receivedBy')}
-                </label>
-                <div style={{ position: 'relative' }}>
-                  <User size={15} style={{ position: 'absolute', top: '50%', transform: 'translateY(-50%)', insetInlineStart: '12px', color: 'var(--muted-text)' }} />
-                  <input
-                    type="text"
-                    value={role === 'rep' ? currentUserName : receivedBy}
-                    onChange={(e) => setReceivedBy(e.target.value)}
-                    disabled={role === 'rep'}
-                    style={{
-                      width: '100%',
-                      height: '42px',
-                      paddingInlineStart: '36px',
-                      paddingInlineEnd: '12px',
-                      borderRadius: '12px',
-                      border: '1px solid var(--border-input, #cbd5e1)',
-                      background: role === 'rep' ? 'rgba(0,0,0,0.03)' : 'var(--card-bg, #ffffff)',
-                      color: 'var(--heading-text)',
-                      fontSize: '13px',
-                    }}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Notes */}
-            <div>
-              <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, color: 'var(--muted-text)', marginBottom: '6px' }}>
-                {t('cashIn.drawer.notes')}
-              </label>
-              <textarea
-                rows={2}
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder={lang === 'ar' ? 'ملاحظات إضافية حول الإيداع أو إشعار التحصيل...' : 'Additional notes, branch slip, or deposit remarks...'}
-                style={{
-                  width: '100%',
-                  padding: '10px 14px',
-                  borderRadius: '12px',
-                  border: '1px solid var(--border-input, #cbd5e1)',
-                  background: 'var(--card-bg, #ffffff)',
-                  color: 'var(--heading-text)',
-                  fontSize: '13px',
-                  resize: 'vertical',
-                }}
-              />
-            </div>
+          {/* Distributor */}
+          <div style={{ marginBottom: '16px' }}>
+            <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '6px', color: 'var(--heading-text)' }}>
+              <Building size={13} style={{ display: 'inline', marginInlineEnd: '5px' }} />
+              {lang === 'ar' ? 'الموزع *' : 'Distributor *'}
+            </label>
+            <select
+              value={distributorId}
+              onChange={e => setDistributorId(e.target.value)}
+              style={{ width: '100%', height: '42px', padding: '0 12px', borderRadius: '10px', border: '1px solid var(--border-input,#cbd5e1)', background: 'var(--surface-raised,#f8fafc)', fontSize: '13.5px', color: 'var(--heading-text)' }}
+            >
+              <option value="">{distributorsLoading ? (lang === 'ar' ? 'جاري التحميل...' : 'Loading...') : (lang === 'ar' ? 'اختر الموزع...' : 'Select distributor...')}</option>
+              {distributors.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+            </select>
           </div>
 
-          {/* Section 2: Invoice Allocation Table */}
-          <div
-            style={{
-              padding: '18px',
-              borderRadius: '16px',
-              border: '1px solid var(--border-card, #e2e8f0)',
-              background: 'var(--card-bg, #ffffff)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '14px',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div>
-                <strong style={{ fontSize: '14.5px', color: 'var(--heading-text)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <FileText size={17} style={{ color: 'var(--sky, #0284c7)' }} />
-                  <span>{t('cashIn.drawer.allocationTitle')}</span>
-                </strong>
-                <span style={{ fontSize: '12px', color: 'var(--muted-text)', marginTop: '2px', display: 'block' }}>
-                  {t('cashIn.drawer.allocationSubtitle')}
-                </span>
-              </div>
-            </div>
-
-            {customerInvoices.length === 0 ? (
-              <div
-                style={{
-                  padding: '30px',
-                  textAlign: 'center',
-                  background: 'var(--surface-raised, #f8fafc)',
-                  borderRadius: '12px',
-                  color: 'var(--muted-text)',
-                  fontSize: '13.5px',
-                }}
-              >
-                <CheckCircle2 size={32} style={{ color: 'var(--emerald, #10b981)', margin: '0 auto 10px auto' }} />
-                <span>{t('cashIn.drawer.noInvoices')}</span>
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                {customerInvoices.map((summary) => {
-                  const inv = summary.invoice
-                  const currentAllocVal = allocations[inv.id] || ''
-                  const isAllocated = parseFloat(currentAllocVal) > 0
-
-                  return (
-                    <div
-                      key={inv.id}
-                      style={{
-                        padding: '14px 16px',
-                        borderRadius: '14px',
-                        border: isAllocated
-                          ? '1.5px solid var(--sky, #0284c7)'
-                          : '1px solid var(--border-card, #e2e8f0)',
-                        background: isAllocated ? 'rgba(2, 132, 199, 0.03)' : 'var(--card-bg, #ffffff)',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '12px',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-                        <div>
-                          <strong style={{ fontSize: '14px', color: 'var(--heading-text)' }}>
-                            {inv.invoiceNumber}
-                          </strong>
-                          <span style={{ fontSize: '12px', color: 'var(--muted-text)', marginInlineStart: '10px' }}>
-                            {lang === 'ar' ? 'تاريخ الاستحقاق:' : 'Due:'} {inv.dueDate}
-                          </span>
-                        </div>
-                        <StatusPill status={summary.paymentStatus} />
-                      </div>
-
-                      <div
-                        style={{
-                          display: 'grid',
-                          gridTemplateColumns: 'repeat(3, 1fr) auto',
-                          gap: '10px',
-                          alignItems: 'center',
-                          fontSize: '12.5px',
-                        }}
-                      >
-                        <div>
-                          <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px' }}>
-                            {t('cashIn.drawer.originalAmount')}
-                          </span>
-                          <strong style={{ color: 'var(--heading-text)' }}>
-                            {formatCurrency(inv.originalAmount, 'EGP', lang)}
-                          </strong>
-                        </div>
-
-                        <div>
-                          <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px' }}>
-                            {t('cashIn.drawer.paidToDate')}
-                          </span>
-                          <span style={{ color: 'var(--muted-text)' }}>
-                            {formatCurrency(summary.paidAmount, 'EGP', lang)}
-                          </span>
-                        </div>
-
-                        <div>
-                          <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px' }}>
-                            {t('cashIn.drawer.remainingBalance')}
-                          </span>
-                          <strong style={{ color: summary.isOverdue ? 'var(--rose, #e11d48)' : 'var(--navy, #1B3554)' }}>
-                            {formatCurrency(summary.remainingBalance, 'EGP', lang)}
-                          </strong>
-                        </div>
-
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <input
-                            type="number"
-                            min="0"
-                            max={summary.remainingBalance}
-                            step="any"
-                            placeholder="0"
-                            value={currentAllocVal}
-                            onChange={(e) => handleAllocationChange(inv.id, summary.remainingBalance, e.target.value)}
-                            style={{
-                              width: '120px',
-                              height: '36px',
-                              padding: '0 10px',
-                              borderRadius: '10px',
-                              border: isAllocated ? '1.5px solid var(--sky, #0284c7)' : '1px solid var(--border-input, #cbd5e1)',
-                              fontSize: '13px',
-                              fontWeight: 700,
-                              textAlign: 'end',
-                              color: 'var(--heading-text)',
-                            }}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleAutoAllocate(inv.id, summary.remainingBalance)}
-                            title={t('cashIn.drawer.autoAllocate')}
-                            style={{
-                              height: '36px',
-                              padding: '0 10px',
-                              borderRadius: '10px',
-                              border: '1px solid rgba(2, 132, 199, 0.3)',
-                              background: 'rgba(2, 132, 199, 0.08)',
-                              color: 'var(--sky, #0284c7)',
-                              fontSize: '11.5px',
-                              fontWeight: 600,
-                              cursor: 'pointer',
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
-                            {t('cashIn.drawer.autoAllocate')}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
+          {/* Date */}
+          <div style={{ marginBottom: '16px' }}>
+            <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '6px', color: 'var(--heading-text)' }}>
+              <Calendar size={13} style={{ display: 'inline', marginInlineEnd: '5px' }} />
+              {lang === 'ar' ? 'تاريخ التحصيل *' : 'Receipt Date *'}
+            </label>
+            <input type="date" value={receiptDate} onChange={e => setReceiptDate(e.target.value)} style={{ width: '100%', height: '42px', padding: '0 12px', borderRadius: '10px', border: '1px solid var(--border-input,#cbd5e1)', background: 'var(--surface-raised,#f8fafc)', fontSize: '13.5px', color: 'var(--heading-text)' }} />
           </div>
 
-          {/* Allocation Balance Footer Bar */}
-          <div
-            style={{
-              padding: '16px 20px',
-              borderRadius: '16px',
-              border: isBalanced ? '1.5px solid var(--emerald, #10b981)' : '1.5px solid var(--amber, #f59e0b)',
-              background: isBalanced ? 'rgba(16, 185, 129, 0.07)' : 'rgba(245, 158, 11, 0.08)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              flexWrap: 'wrap',
-              gap: '14px',
-            }}
-          >
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                {isBalanced ? (
-                  <CheckCircle2 size={18} style={{ color: 'var(--emerald, #10b981)' }} />
-                ) : (
-                  <AlertTriangle size={18} style={{ color: 'var(--amber, #f59e0b)' }} />
+          {/* Amount */}
+          <div style={{ marginBottom: '16px' }}>
+            <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '6px', color: 'var(--heading-text)' }}>
+              <Hash size={13} style={{ display: 'inline', marginInlineEnd: '5px' }} />
+              {lang === 'ar' ? 'المبلغ المُحصَّل (ج.م) *' : 'Amount Collected (EGP) *'}
+            </label>
+            <input
+              type="number"
+              min="0.01"
+              step="0.01"
+              value={amountReceived}
+              onChange={e => setAmountReceived(e.target.value)}
+              placeholder="0.00"
+              style={{ width: '100%', height: '42px', padding: '0 12px', borderRadius: '10px', border: '1px solid var(--border-input,#cbd5e1)', background: 'var(--surface-raised,#f8fafc)', fontSize: '14px', fontWeight: 700, color: 'var(--heading-text)' }}
+            />
+            <span style={{ fontSize: '11px', color: 'var(--muted-text)', marginTop: '4px', display: 'block' }}>
+              {lang === 'ar' ? 'وسيلة الدفع: نقد فقط' : 'Payment method: Cash only'}
+            </span>
+          </div>
+
+          {/* Invoice Allocations */}
+          {distributorId && (
+            <div style={{ marginBottom: '16px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
+                <label style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--heading-text)' }}>
+                  <FileText size={13} style={{ display: 'inline', marginInlineEnd: '5px' }} />
+                  {lang === 'ar' ? 'توزيع على الفواتير المستحقة' : 'Allocate to Outstanding Invoices'}
+                </label>
+                {targetAmount > 0 && invoices.length > 0 && (
+                  <button type="button" onClick={handleAutoAllocate} style={{ padding: '4px 10px', borderRadius: '8px', border: '1px solid var(--sky,#0284c7)', background: 'transparent', color: 'var(--sky,#0284c7)', fontSize: '11.5px', cursor: 'pointer', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <Calculator size={12} />
+                    {lang === 'ar' ? 'توزيع تلقائي' : 'Auto-allocate'}
+                  </button>
                 )}
-                <strong style={{ fontSize: '13.5px', color: isBalanced ? 'var(--emerald, #10b981)' : 'var(--amber, #f59e0b)' }}>
-                  {isBalanced ? t('cashIn.drawer.balanced') : t('cashIn.drawer.mismatch')}
-                </strong>
               </div>
-              <span style={{ fontSize: '12px', color: 'var(--muted-text)', marginTop: '2px', display: 'block' }}>
-                {lang === 'ar' ? 'المستلم:' : 'Received:'} {formatCurrency(targetAmount, 'EGP', lang)} ·{' '}
-                {t('cashIn.drawer.totalAllocated')}: {formatCurrency(totalAllocated, 'EGP', lang)}
-              </span>
-            </div>
 
-            <div style={{ textAlign: 'end' }}>
-              <span style={{ fontSize: '11.5px', color: 'var(--muted-text)', display: 'block' }}>
-                {t('cashIn.drawer.unallocatedBalance')}
-              </span>
-              <strong
-                style={{
-                  fontSize: '15px',
-                  fontWeight: 800,
-                  color: isBalanced ? 'var(--emerald, #10b981)' : unallocatedDifference > 0 ? 'var(--amber, #f59e0b)' : 'var(--rose, #e11d48)',
-                }}
-              >
-                {formatCurrency(unallocatedDifference, 'EGP', lang)}
-              </strong>
+              {invoicesLoading && <p style={{ fontSize: '13px', color: 'var(--muted-text)' }}>{lang === 'ar' ? 'جاري تحميل الفواتير...' : 'Loading invoices...'}</p>}
+
+              {!invoicesLoading && invoices.length === 0 && (
+                <p style={{ fontSize: '13px', color: 'var(--muted-text)', padding: '12px', border: '1px dashed var(--border-card,#e2e8f0)', borderRadius: '10px' }}>
+                  {lang === 'ar' ? 'لا توجد فواتير مستحقة لهذا الموزع' : 'No outstanding invoices for this distributor'}
+                </p>
+              )}
+
+              {invoices.map(inv => {
+                const max = Number(inv.remaining_receivable)
+                const val = allocations[inv.id] || ''
+                const valNum = parseFloat(val)
+                const isOver = !isNaN(valNum) && valNum > max
+
+                return (
+                  <div key={inv.id} style={{ padding: '12px', borderRadius: '10px', border: `1px solid ${isOver ? 'rgba(225,29,72,0.4)' : 'var(--border-card,#e2e8f0)'}`, marginBottom: '10px', background: 'var(--surface-raised,#f8fafc)' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px', fontSize: '12.5px' }}>
+                      <span style={{ fontWeight: 700, color: 'var(--heading-text)' }}>{inv.invoice_number}</span>
+                      <span style={{ color: 'var(--muted-text)' }}>
+                        {lang === 'ar' ? 'المتبقي:' : 'Remaining:'} <strong style={{ color: 'var(--navy,#1B3554)' }}>{formatCurrency(max, 'EGP', lang)}</strong>
+                      </span>
+                    </div>
+                    <input
+                      type="number"
+                      min="0"
+                      max={max}
+                      step="0.01"
+                      value={val}
+                      onChange={e => setAllocations(prev => ({ ...prev, [inv.id]: e.target.value }))}
+                      placeholder="0.00"
+                      style={{ width: '100%', height: '36px', padding: '0 10px', borderRadius: '8px', border: `1px solid ${isOver ? 'var(--rose,#e11d48)' : 'var(--border-input,#cbd5e1)'}`, fontSize: '13.5px', fontWeight: 600, background: 'var(--card-bg,#ffffff)' }}
+                    />
+                    {isOver && <span style={{ fontSize: '11px', color: 'var(--rose,#e11d48)', marginTop: '3px', display: 'block' }}>{lang === 'ar' ? 'يتجاوز الرصيد المتبقي' : 'Exceeds remaining balance'}</span>}
+                  </div>
+                )
+              })}
+
+              {/* Balance summary */}
+              {targetAmount > 0 && (
+                <div style={{ padding: '10px 14px', borderRadius: '10px', background: isBalanced ? 'rgba(16,185,129,0.07)' : 'rgba(245,158,11,0.07)', border: `1px solid ${isBalanced ? 'rgba(16,185,129,0.3)' : 'rgba(245,158,11,0.3)'}`, fontSize: '12.5px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  {isBalanced
+                    ? <><CheckCircle2 size={14} style={{ color: 'var(--emerald,#10b981)' }} /><span style={{ color: 'var(--emerald,#10b981)', fontWeight: 600 }}>{lang === 'ar' ? 'الإيصال متوازن تماماً' : 'Receipt fully balanced'}</span></>
+                    : <><AlertTriangle size={14} style={{ color: 'var(--amber,#f59e0b)' }} /><span style={{ color: 'var(--amber,#f59e0b)', fontWeight: 600 }}>{lang === 'ar' ? `متبقٍ غير موزّع: ${Math.abs(unallocatedDifference).toFixed(2)} ج.م` : `Unallocated: ${Math.abs(unallocatedDifference).toFixed(2)} EGP`}</span></>
+                  }
+                </div>
+              )}
             </div>
+          )}
+
+          {/* Notes */}
+          <div style={{ marginBottom: '8px' }}>
+            <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '6px', color: 'var(--heading-text)' }}>
+              <User size={13} style={{ display: 'inline', marginInlineEnd: '5px' }} />
+              {lang === 'ar' ? 'ملاحظات' : 'Notes'}
+            </label>
+            <textarea
+              value={notes}
+              onChange={e => setNotes(e.target.value)}
+              rows={2}
+              placeholder={lang === 'ar' ? 'ملاحظات اختيارية...' : 'Optional notes...'}
+              style={{ width: '100%', padding: '10px 12px', borderRadius: '10px', border: '1px solid var(--border-input,#cbd5e1)', background: 'var(--surface-raised,#f8fafc)', fontSize: '13.5px', resize: 'none', color: 'var(--heading-text)' }}
+            />
           </div>
+        </div>
 
-          {/* Action Buttons */}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'flex-end',
-              gap: '12px',
-              paddingTop: '10px',
-            }}
+        {/* Footer */}
+        <div style={{ padding: '16px 24px', borderTop: '1px solid var(--border-card,#e2e8f0)', display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+          <Button variant="secondary" onClick={onClose} disabled={submitting}>{t('common.cancel')}</Button>
+          <Button
+            variant="primary"
+            onClick={handleSubmit}
+            disabled={submitting || !isBalanced}
+            style={{ opacity: (!isBalanced || submitting) ? 0.6 : 1 }}
           >
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={onClose}
-            >
-              {t('cashIn.drawer.cancel')}
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={!isBalanced || customerInvoices.length === 0}
-            >
-              {t('cashIn.drawer.save')}
-            </Button>
-          </div>
-        </form>
+            {submitting ? (lang === 'ar' ? 'جاري الحفظ...' : 'Saving...') : (lang === 'ar' ? 'تأكيد التحصيل' : 'Confirm Receipt')}
+          </Button>
+        </div>
       </div>
     </div>
   )

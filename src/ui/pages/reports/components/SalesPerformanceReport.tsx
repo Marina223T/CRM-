@@ -1,38 +1,78 @@
 'use client'
 
-import { useMemo } from 'react'
-import type { SalesRepBreakdown } from '../mock-data'
+import { useState, useEffect } from 'react'
 import { StatusPill } from '@/ui/design-system/components/StatusPill'
-import { Avatar } from '@/ui/design-system/components/Avatar'
 import { useT } from '@/lib/i18n'
-import { formatCurrency, formatCurrencyCompact, formatReportTerm, formatMetricValue } from '@/lib/format'
+import { reportsApi, type SalesDistributionReport, type TargetsPerformanceReport } from '@/lib/reports/reports-service'
 import type { ReportFiltersState } from './ReportFilters'
-import { useStore } from '@/data/mock/store'
-import { invoicesStore } from '@/data/mock/invoices'
-import { targetsStore } from '@/data/mock/targets'
-import { salesOrdersStore } from '@/data/mock/sales-orders'
-import { usersStore } from '@/data/mock/users'
-import { getAuthoritativeSalesPerformance } from '@/data/mock/reportingAnalytics'
 
 export interface SalesPerformanceReportProps {
   filters: ReportFiltersState
 }
 
 export function SalesPerformanceReport({ filters }: SalesPerformanceReportProps) {
-  const { t, lang } = useT()
+  const { lang } = useT()
+  const [salesData, setSalesData] = useState<SalesDistributionReport | null>(null)
+  const [targetsData, setTargetsData] = useState<TargetsPerformanceReport | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
 
-  const invoices = useStore(invoicesStore)
-  const targets = useStore(targetsStore)
-  const orders = useStore(salesOrdersStore)
-  const users = useStore(usersStore)
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    setError(null)
 
-  const authoritative = useMemo(
-    () => getAuthoritativeSalesPerformance(filters),
-    [filters, invoices, targets, orders, users]
-  )
+    Promise.all([
+      reportsApi.getSalesDistribution({}),
+      reportsApi.getTargetsPerformance({}),
+    ])
+      .then(([s, t]) => {
+        if (!cancelled) {
+          setSalesData(s)
+          setTargetsData(t)
+          setLoading(false)
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : String(err))
+          setLoading(false)
+        }
+      })
 
-  const reps = authoritative.reps
-  const summaryStats = authoritative.summaryStats
+    return () => {
+      cancelled = true
+    }
+  }, [filters])
+
+  if (loading) {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+        <div style={{ height: '100px', borderRadius: '16px', background: 'var(--surface-raised, #f1f5f9)', animation: 'pulse 1.5s infinite' }} />
+        <div style={{ height: '300px', borderRadius: '16px', background: 'var(--surface-raised, #f1f5f9)', animation: 'pulse 1.5s infinite' }} />
+      </div>
+    )
+  }
+
+  if (error) {
+    return (
+      <div style={{ padding: '24px', borderRadius: '16px', background: 'rgba(225,29,72,0.06)', border: '1px solid rgba(225,29,72,0.2)', color: 'var(--rose, #e11d48)' }}>
+        {error}
+      </div>
+    )
+  }
+
+  const kpis = salesData?.kpis
+  const targetKpis = targetsData?.kpis
+
+  const formatEGP = (val: string | number | null | undefined) => {
+    const n = parseFloat(String(val || 0))
+    return new Intl.NumberFormat(lang === 'ar' ? 'ar-EG' : 'en-EG', {
+      style: 'currency',
+      currency: 'EGP',
+      maximumFractionDigits: 0,
+    }).format(n)
+  }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
@@ -40,243 +80,126 @@ export function SalesPerformanceReport({ filters }: SalesPerformanceReportProps)
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
           gap: '16px',
         }}
       >
-        {summaryStats.map((stat) => (
-          <div
-            key={stat.label}
-            className="panel"
-            style={{
-              padding: '20px 24px',
-              borderRadius: '20px',
-              border: '1px solid var(--border-subtle)',
-            }}
-          >
-            <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--muted-text)' }}>
-              {formatReportTerm(stat.label, lang)}
-            </span>
-            <div
-              style={{
-                fontSize: '26px',
-                fontWeight: 700,
-                color: 'var(--heading-text)',
-                margin: '6px 0 2px',
-                fontVariantNumeric: 'tabular-nums',
-              }}
-            >
-              {formatMetricValue(stat.value, lang)}
-            </div>
-            <div
-              style={{
-                fontSize: '12px',
-                fontWeight: 600,
-                color: stat.isPositive ? 'var(--story-em, #3e9a78)' : 'var(--rose-text)',
-              }}
-            >
-              {formatMetricValue(stat.change, lang)}
-            </div>
+        <div className="panel" style={{ padding: '20px 24px', borderRadius: '20px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
+          <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--muted-text)' }}>
+            {lang === 'ar' ? 'إجمالي قيمة المبيعات المسلمة' : 'Delivered Sales Value'}
+          </span>
+          <div style={{ fontSize: '26px', fontWeight: 800, color: 'var(--emerald, #10b981)', marginTop: '4px' }}>
+            {formatEGP(kpis?.total_delivered_amount_egp)}
           </div>
-        ))}
-      </div>
-
-      {/* Main Chart: Sales vs Target by Rep & Product Breakdown */}
-      <div
-        className="panel"
-        style={{
-          padding: '24px',
-          borderRadius: '24px',
-          border: '1px solid var(--border-subtle)',
-        }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            marginBottom: '20px',
-            gap: '12px',
-          }}
-        >
-          <div>
-            <h3 style={{ margin: '0 0 4px', fontSize: '16px', fontWeight: 600, color: 'var(--heading-text)' }}>
-              {t('reports.sales.chartTitle')}
-            </h3>
-            <p style={{ margin: 0, fontSize: '13px', color: 'var(--muted-text)' }}>
-              {t('reports.sales.chartSubtitle')}
-            </p>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '16px', fontSize: '12px', color: 'var(--muted-text)' }}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ width: '12px', height: '12px', borderRadius: '3px', background: 'var(--ocean)' }} />
-              Bevato
-            </span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ width: '12px', height: '12px', borderRadius: '3px', background: 'var(--sky)' }} />
-              Naviro D3
-            </span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ width: '12px', height: '12px', borderRadius: '3px', background: 'var(--green)' }} />
-              {t('reports.sales.others')}
-            </span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ width: '12px', height: '2px', background: 'var(--rose)' }} />
-              {t('reports.sales.targetLine')}
-            </span>
-          </div>
+          <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
+            {lang === 'ar' ? `طلبات بقيمة: ${formatEGP(kpis?.total_ordered_amount_egp)}` : `Ordered: ${formatEGP(kpis?.total_ordered_amount_egp)}`}
+          </span>
         </div>
 
-        {/* SVG Grouped/Stacked Bar Chart */}
-        <div style={{ width: '100%', overflowX: 'auto' }}>
-          <div style={{ minWidth: '550px' }}>
-            <svg viewBox="0 0 650 240" style={{ width: '100%', height: 'auto', display: 'block' }}>
-              {/* Horizontal Grid lines */}
-              {[0, 50000, 100000, 150000, 200000, 250000].map((val) => {
-                const y = 200 - (val / 250000) * 170
-                return (
-                  <g key={val}>
-                    <line x1="50" y1={y} x2="630" y2={y} stroke="var(--border-subtle)" strokeDasharray="3 3" />
-                    <text x="42" y={y + 4} textAnchor="end" fontSize="10" fill="var(--muted-text)">
-                      {formatCurrencyCompact(val, 'EGP', lang)}
-                    </text>
-                  </g>
-                )
-              })}
-
-              {/* Rep Bars */}
-              {reps.map((r, idx) => {
-                const repSlotWidth = (630 - 60) / Math.max(reps.length, 1)
-                const groupX = 65 + idx * repSlotWidth + repSlotWidth * 0.15
-                const barWidth = Math.min(repSlotWidth * 0.45, 52)
-
-                // Target line position
-                const targetY = 200 - (r.target / 250000) * 170
-
-                // Product stacked heights
-                let currentY = 200
-                return (
-                  <g key={r.id}>
-                    {/* Actual Stacked Bar */}
-                    {r.productBars.map((p, pIdx) => {
-                      const h = (p.amount / 250000) * 170
-                      currentY -= h
-                      return (
-                        <rect
-                          key={p.product}
-                          x={groupX}
-                          y={currentY}
-                          width={barWidth}
-                          height={h}
-                          fill={p.color}
-                          rx={pIdx === r.productBars.length - 1 ? 4 : 0}
-                        />
-                      )
-                    })}
-
-                    {/* Target benchmark marker */}
-                    <line
-                      x1={groupX - 6}
-                      y1={targetY}
-                      x2={groupX + barWidth + 6}
-                      y2={targetY}
-                      stroke="var(--rose)"
-                      strokeWidth="2.5"
-                      strokeDasharray="2 2"
-                    />
-
-                    {/* Rep Name Label */}
-                    <text
-                      x={groupX + barWidth / 2}
-                      y="218"
-                      textAnchor="middle"
-                      fontSize="11"
-                      fontWeight="500"
-                      fill="var(--heading-text)"
-                    >
-                      {r.rep.split(' ')[0]}
-                    </text>
-                    <text
-                      x={groupX + barWidth / 2}
-                      y="232"
-                      textAnchor="middle"
-                      fontSize="9.5"
-                      fill="var(--muted-text)"
-                    >
-                      {r.achievementRate}%
-                    </text>
-                  </g>
-                )
-              })}
-            </svg>
+        <div className="panel" style={{ padding: '20px 24px', borderRadius: '20px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
+          <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--muted-text)' }}>
+            {lang === 'ar' ? 'نسبة الوفاء بالتسليم' : 'Order Fulfillment Rate'}
+          </span>
+          <div style={{ fontSize: '26px', fontWeight: 800, color: 'var(--sky, #0284c7)', marginTop: '4px' }}>
+            {kpis?.fulfillment_rate_pct ? `${parseFloat(kpis.fulfillment_rate_pct).toFixed(1)}%` : '—'}
           </div>
+          <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
+            {lang === 'ar' ? `تسليم ${parseFloat(kpis?.total_delivered_qty || '0').toLocaleString()} وحدة` : `${parseFloat(kpis?.total_delivered_qty || '0').toLocaleString()} units delivered`}
+          </span>
+        </div>
+
+        <div className="panel" style={{ padding: '20px 24px', borderRadius: '20px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
+          <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--muted-text)' }}>
+            {lang === 'ar' ? 'إنجاز المستهدفات' : 'Target Attainment'}
+          </span>
+          <div style={{ fontSize: '26px', fontWeight: 800, color: 'var(--purple-text, #7c3aed)', marginTop: '4px' }}>
+            {targetKpis?.overall_attainment_pct ? `${parseFloat(targetKpis.overall_attainment_pct).toFixed(1)}%` : '—'}
+          </div>
+          <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
+            {lang === 'ar' ? `${targetKpis?.achieved_targets_count || 0} من ${targetKpis?.total_targets_count || 0} مستهدف محقق` : `${targetKpis?.achieved_targets_count || 0} of ${targetKpis?.total_targets_count || 0} targets achieved`}
+          </span>
         </div>
       </div>
 
-      {/* Rounded-row Table */}
-      <div
-        className="panel"
-        style={{
-          padding: '20px 24px',
-          borderRadius: '24px',
-          border: '1px solid var(--border-subtle)',
-        }}
-      >
-        <h3 style={{ margin: '0 0 16px', fontSize: '16px', fontWeight: 600, color: 'var(--heading-text)' }}>
-          {t('reports.sales.tableTitle')}
+      {/* Product-wise Performance Table */}
+      <div className="panel" style={{ padding: '20px', borderRadius: '18px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
+        <h3 style={{ fontSize: '15px', fontWeight: 700, margin: '0 0 16px', color: 'var(--heading-text)' }}>
+          {lang === 'ar' ? 'الأداء المالي والكمي بحسب المنتج' : 'Product Sales Performance'}
         </h3>
-
         <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: '0 8px', fontSize: '13px' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
             <thead>
-              <tr style={{ color: 'var(--muted-text)', textAlign: 'start', fontSize: '11px', textTransform: 'uppercase' }}>
-                <th style={{ padding: '8px 12px' }}>{t('reports.sales.thRep')}</th>
-                <th style={{ padding: '8px 12px' }}>{t('reports.sales.thTerritory')}</th>
-                <th style={{ padding: '8px 12px', textAlign: 'right' }}>{t('reports.sales.thTarget')}</th>
-                <th style={{ padding: '8px 12px', textAlign: 'right' }}>{t('reports.sales.thActual')}</th>
-                <th style={{ padding: '8px 12px', textAlign: 'right' }}>{t('reports.sales.thAttainment')}</th>
-                <th style={{ padding: '8px 12px' }}>{t('reports.sales.thTopSku')}</th>
-                <th style={{ padding: '8px 12px', textAlign: 'center' }}>{t('reports.sales.thStatus')}</th>
+              <tr style={{ borderBottom: '1.5px solid var(--border-subtle, #e2e8f0)', textAlign: 'start' }}>
+                <th style={{ padding: '10px 12px' }}>{lang === 'ar' ? 'المنتج' : 'Product'}</th>
+                <th style={{ padding: '10px 12px', textAlign: 'end' }}>{lang === 'ar' ? 'الكمية المسلمة' : 'Delivered Qty'}</th>
+                <th style={{ padding: '10px 12px', textAlign: 'end' }}>{lang === 'ar' ? 'القيمة المسلمة (ج.م)' : 'Delivered Value (EGP)'}</th>
+                <th style={{ padding: '10px 12px', textAlign: 'end' }}>{lang === 'ar' ? 'صافي بيع الصيدليات' : 'Net Sell-out Qty'}</th>
               </tr>
             </thead>
             <tbody>
-              {reps.length === 0 ? (
+              {salesData?.by_product.length === 0 ? (
                 <tr>
-                  <td colSpan={7} style={{ textAlign: 'center', padding: '24px', color: 'var(--muted-text)' }}>
-                    No sales performance data available.
+                  <td colSpan={4} style={{ padding: '24px', textAlign: 'center', color: 'var(--muted-text)' }}>
+                    {lang === 'ar' ? 'لا توجد بيانات للفترة المحددة' : 'No records found for the selected period'}
                   </td>
                 </tr>
               ) : (
-                reps.map((r) => (
-                  <tr
-                    key={r.id}
-                    style={{
-                      background: 'var(--input-bg)',
-                      borderRadius: '14px',
-                    }}
-                  >
-                    <td style={{ padding: '12px 14px', borderTopLeftRadius: '14px', borderBottomLeftRadius: '14px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <Avatar initials={r.rep.split(' ').map((n) => n[0]).join('')} size="sm" />
-                        <span style={{ fontWeight: 600, color: 'var(--heading-text)' }}>{r.rep}</span>
-                      </div>
+                salesData?.by_product.map((p) => (
+                  <tr key={p.product_id} style={{ borderBottom: '1px solid var(--border-subtle, #f1f5f9)' }}>
+                    <td style={{ padding: '12px', fontWeight: 600 }}>{p.product_name}</td>
+                    <td style={{ padding: '12px', textAlign: 'end' }}>{parseFloat(p.delivered_qty).toLocaleString()}</td>
+                    <td style={{ padding: '12px', textAlign: 'end', fontWeight: 700, color: 'var(--emerald, #10b981)' }}>
+                      {formatEGP(p.delivered_value_egp)}
                     </td>
-                    <td style={{ padding: '12px', color: 'var(--muted-text)' }}>{r.territory}</td>
-                    <td style={{ padding: '12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
-                      {formatCurrency(r.target, 'EGP', lang)}
-                    </td>
-                    <td style={{ padding: '12px', textAlign: 'right', fontWeight: 600, color: 'var(--heading-text)', fontVariantNumeric: 'tabular-nums' }}>
-                      {formatCurrency(r.actual, 'EGP', lang)}
-                    </td>
-                    <td style={{ padding: '12px', textAlign: 'right', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
-                      <span style={{ color: r.achievementRate >= 100 ? 'var(--story-em)' : 'var(--amber-text)' }}>
-                        {r.achievementRate}%
+                    <td style={{ padding: '12px', textAlign: 'end' }}>{parseFloat(p.sell_out_net_qty).toLocaleString()}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Orders and Dispatches Log */}
+      <div className="panel" style={{ padding: '20px', borderRadius: '18px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
+        <h3 style={{ fontSize: '15px', fontWeight: 700, margin: '0 0 16px', color: 'var(--heading-text)' }}>
+          {lang === 'ar' ? 'سجل توريدات الموزعين الفعلية' : 'Delivered Sales Orders & Dispatches'}
+        </h3>
+        <div style={{ overflowX: 'auto' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px' }}>
+            <thead>
+              <tr style={{ borderBottom: '1.5px solid var(--border-subtle, #e2e8f0)', textAlign: 'start' }}>
+                <th style={{ padding: '8px 10px' }}>{lang === 'ar' ? 'رقم الطلب' : 'Order'}</th>
+                <th style={{ padding: '8px 10px' }}>{lang === 'ar' ? 'الموزع' : 'Distributor'}</th>
+                <th style={{ padding: '8px 10px' }}>{lang === 'ar' ? 'المندوب' : 'Rep'}</th>
+                <th style={{ padding: '8px 10px' }}>{lang === 'ar' ? 'المنتج' : 'Product'}</th>
+                <th style={{ padding: '8px 10px', textAlign: 'end' }}>{lang === 'ar' ? 'المطلوب' : 'Ordered'}</th>
+                <th style={{ padding: '8px 10px', textAlign: 'end' }}>{lang === 'ar' ? 'المسلم' : 'Delivered'}</th>
+                <th style={{ padding: '8px 10px', textAlign: 'end' }}>{lang === 'ar' ? 'القيمة (ج.م)' : 'Value (EGP)'}</th>
+                <th style={{ padding: '8px 10px' }}>{lang === 'ar' ? 'الحالة' : 'Status'}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {salesData?.items.length === 0 ? (
+                <tr>
+                  <td colSpan={8} style={{ padding: '24px', textAlign: 'center', color: 'var(--muted-text)' }}>
+                    {lang === 'ar' ? 'لا توجد توريدات مسجلة' : 'No dispatches recorded'}
+                  </td>
+                </tr>
+              ) : (
+                salesData?.items.slice(0, 50).map((it, idx) => (
+                  <tr key={`${it.order_code}-${idx}`} style={{ borderBottom: '1px solid var(--border-subtle, #f1f5f9)' }}>
+                    <td style={{ padding: '10px', fontWeight: 600 }}>{it.order_code}</td>
+                    <td style={{ padding: '10px' }}>{it.distributor_name}</td>
+                    <td style={{ padding: '10px', color: 'var(--muted-text)' }}>{it.rep_name || '—'}</td>
+                    <td style={{ padding: '10px' }}>{it.product_name}</td>
+                    <td style={{ padding: '10px', textAlign: 'end' }}>{parseFloat(it.ordered_qty).toLocaleString()}</td>
+                    <td style={{ padding: '10px', textAlign: 'end', fontWeight: 600 }}>{parseFloat(it.delivered_qty).toLocaleString()}</td>
+                    <td style={{ padding: '10px', textAlign: 'end', fontWeight: 700 }}>{formatEGP(it.delivered_value_egp)}</td>
+                    <td style={{ padding: '10px' }}>
+                      <span style={{ fontSize: '11px', padding: '2px 8px', borderRadius: '4px', background: it.status === 'delivered' ? 'rgba(16,185,129,0.1)' : 'rgba(2,132,199,0.1)', color: it.status === 'delivered' ? 'var(--emerald, #10b981)' : 'var(--sky, #0284c7)' }}>
+                        {it.status}
                       </span>
-                    </td>
-                    <td style={{ padding: '12px', color: 'var(--heading-text)' }}>{r.topProduct}</td>
-                    <td style={{ padding: '12px 14px', textAlign: 'center', borderTopRightRadius: '14px', borderBottomRightRadius: '14px' }}>
-                      <StatusPill status={r.achievementRate >= 100 ? 'Achieved' : 'Pending'} />
                     </td>
                   </tr>
                 ))

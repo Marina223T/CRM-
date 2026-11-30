@@ -1,33 +1,42 @@
-import { useMemo, useState } from 'react'
-import { Check, Plus, Trash2, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Plus, Trash2, X } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { FieldError } from '@/ui/design-system/components/FieldError'
-import { ALL_MOCK_REPS } from '@/ui/design-system/components/RecordFormDrawer'
 import { useAuth } from '@/lib/auth'
-import { useT, localizedName } from '@/lib/i18n'
+import { useT } from '@/lib/i18n'
 import { formatCurrency } from '@/lib/format'
-import { useStore } from '@/data/mock/store'
-import { customersStore } from '@/data/mock/customers'
-import { productsStore } from '@/data/mock/products'
-import { addSalesOrder, type SalesOrder, type SalesOrderDiscountType } from '@/data/mock/sales-orders'
-import { translateSalesOrderError } from './sales-order-errors'
+import { sellOutApi, type DistributorRecord, type DistributorWarehouseRecord } from '@/lib/sell-out/sell-out-service'
+import { sellInApi } from '@/lib/sell-in/sell-in-service'
+
+interface ProductItem {
+  id: string
+  code: string
+  name: string
+  name_ar?: string
+  price?: string
+  packagings?: Array<{
+    id: string
+    package_type: string
+    conversion_factor: string
+  }>
+}
 
 interface OrderLine {
   key: number
-  productCode: string
+  productId: string
+  packagingId: string
   quantity: string
+  unitPrice: string
 }
 
-let lineKey = 0
-const newLine = (): OrderLine => ({ key: ++lineKey, productCode: '', quantity: '' })
-
-interface FormErrors {
-  customer?: string
-  rep?: string
-  discount?: string
-  general?: string
-  lines?: Record<number, string>
-}
+let lineCounter = 0
+const newLine = (): OrderLine => ({
+  key: ++lineCounter,
+  productId: '',
+  packagingId: '',
+  quantity: '',
+  unitPrice: '',
+})
 
 export function CreateSalesOrderDrawer({
   isOpen = true,
@@ -36,373 +45,493 @@ export function CreateSalesOrderDrawer({
 }: {
   isOpen?: boolean
   onClose: () => void
-  onSaved: (order: SalesOrder) => void
+  onSaved: () => void
 }) {
   const { t, lang } = useT()
   const { user } = useAuth()
-  const customers = useStore(customersStore)
-  const products = useStore(productsStore)
 
-  const availableCustomers = useMemo(
-    () => customers.filter((c) => c.id && !c.deleted_at && c.active !== false),
-    [customers],
-  )
+  const [distributors, setDistributors] = useState<DistributorRecord[]>([])
+  const [distributorId, setDistributorId] = useState('')
+  const [warehouses, setWarehouses] = useState<DistributorWarehouseRecord[]>([])
+  const [warehouseId, setWarehouseId] = useState('')
+  const [products, setProducts] = useState<ProductItem[]>([])
 
-  const [customerId, setCustomerId] = useState('')
-  const [repId, setRepId] = useState('')
   const [lines, setLines] = useState<OrderLine[]>([newLine()])
-  const [discountType, setDiscountType] = useState<'none' | SalesOrderDiscountType>('none')
+  const [discountType, setDiscountType] = useState<'none' | 'percentage' | 'fixed'>('none')
   const [discountValue, setDiscountValue] = useState('')
-  const [errors, setErrors] = useState<FormErrors>({})
+  const [notes, setNotes] = useState('')
+  const [errors, setErrors] = useState<Record<string, string>>({})
   const [submitting, setSubmitting] = useState(false)
+  const [loadingInitial, setLoadingInitial] = useState(true)
 
-  // Reps create orders for themselves; admins pick any representative.
-  const isRep = user?.role !== 'admin'
-  const ownRep = useMemo(() => {
-    if (!isRep || !user) return null
-    return (
-      ALL_MOCK_REPS.find(
-        (r) => r.id === user.id || r.name.toLowerCase() === user.name.toLowerCase(),
-      ) ?? { id: user.id, name: user.name, region: '' }
-    )
-  }, [isRep, user])
-
-  const priceOf = (code: string): number | null => {
-    const product = products.find((p) => p.code === code)
-    const price = product ? Number(product.price) : NaN
-    return product && Number.isFinite(price) && price >= 0 ? price : null
-  }
-
-  const lineTotal = (line: OrderLine): number | null => {
-    const qty = Number(line.quantity)
-    const price = priceOf(line.productCode)
-    if (!Number.isInteger(qty) || qty <= 0 || price === null) return null
-    return qty * price
-  }
-
-  const subtotal = lines.reduce((sum, line) => sum + (lineTotal(line) ?? 0), 0)
-
-  // Recomputed on every item/quantity/discount change so the summary always
-  // reflects the current lines. `error` blocks submission until resolved.
-  const discount = useMemo((): { amount: number; percent: number | null; error: string | null } => {
-    if (discountType === 'none' || discountValue.trim() === '') {
-      return { amount: 0, percent: null, error: null }
+  useEffect(() => {
+    let mounted = true
+    async function loadData() {
+      try {
+        const [distRes, prodRes] = await Promise.all([
+          sellOutApi.listDistributors({ is_active: true, page_size: 100 }),
+          fetch('/api/v1/products?page_size=100', { credentials: 'include' }).then((r) => r.json()),
+        ])
+        if (!mounted) return
+        setDistributors(Array.isArray(distRes) ? distRes : (distRes as any)?.items || [])
+        setProducts(prodRes?.items || [])
+      } catch (err) {
+        console.error('Failed to load distributors/products', err)
+      } finally {
+        if (mounted) setLoadingInitial(false)
+      }
     }
-    const value = Number(discountValue)
-    if (!Number.isFinite(value) || value < 0) {
-      return { amount: 0, percent: null, error: t('salesOrders.discountNonNegative') }
+    loadData()
+    return () => {
+      mounted = false
     }
-    if (discountType === 'percentage' && value > 100) {
-      return { amount: 0, percent: null, error: t('salesOrders.discountPercentRange') }
-    }
-    if (discountType === 'fixed' && value > subtotal) {
-      return { amount: 0, percent: null, error: t('salesOrders.discountExceedsSubtotal') }
-    }
-    const amount =
-      discountType === 'percentage'
-        ? Math.round(subtotal * (value / 100) * 100) / 100
-        : Math.round(value * 100) / 100
-    return { amount, percent: discountType === 'percentage' ? value : null, error: null }
-  }, [discountType, discountValue, subtotal, t])
+  }, [])
 
-  const total = Math.round((subtotal - discount.amount) * 100) / 100
-
-  const updateLine = (key: number, patch: Partial<OrderLine>) => {
-    setLines((prev) => prev.map((line) => (line.key === key ? { ...line, ...patch } : line)))
-    setErrors((prev) => {
-      if (!prev.lines) return prev
-      const { [key]: _cleared, ...rest } = prev.lines
-      return { ...prev, lines: Object.keys(rest).length ? rest : undefined }
+  useEffect(() => {
+    if (!distributorId) {
+      setWarehouses([])
+      setWarehouseId('')
+      return
+    }
+    let mounted = true
+    sellOutApi.listDistributorWarehouses(distributorId, { is_active: true }).then((whs: any) => {
+      if (!mounted) return
+      const list = whs?.items || (Array.isArray(whs) ? whs : [])
+      setWarehouses(list)
+      if (list.length > 0) setWarehouseId(list[0].id)
+      else setWarehouseId('')
     })
-  }
-
-  const removeLine = (key: number) => {
-    setLines((prev) => (prev.length > 1 ? prev.filter((line) => line.key !== key) : prev))
-  }
-
-  const handleSubmit = () => {
-    if (submitting) return
-
-    const nextErrors: FormErrors = {}
-    const lineErrors: Record<number, string> = {}
-
-    if (!customerId) nextErrors.customer = t('salesOrders.selectCustomerRequired')
-
-    const rep = isRep ? ownRep : ALL_MOCK_REPS.find((r) => r.id === repId) ?? null
-    if (!rep) nextErrors.rep = t('salesOrders.selectRepRequired')
-
-    const filledLines = lines.filter((line) => line.productCode || line.quantity)
-    if (!filledLines.length) nextErrors.general = t('salesOrders.addAtLeastOne')
-
-    for (const line of filledLines) {
-      if (!line.productCode) {
-        lineErrors[line.key] = t('salesOrders.selectProduct')
-        continue
-      }
-      const qty = Number(line.quantity)
-      if (!Number.isInteger(qty) || qty <= 0) {
-        lineErrors[line.key] = t('salesOrders.invalidQuantity')
-        continue
-      }
-      if (priceOf(line.productCode) === null) {
-        lineErrors[line.key] = t('salesOrders.invalidPrice')
-      }
+    return () => {
+      mounted = false
     }
-    if (Object.keys(lineErrors).length) nextErrors.lines = lineErrors
+  }, [distributorId])
 
-    if (discount.error) nextErrors.discount = discount.error
+  const handleProductChange = (key: number, prodId: string) => {
+    const prod = products.find((p) => p.id === prodId)
+    const defaultPkgId = prod?.packagings?.[0]?.id || ''
+    const defaultPrice = prod?.price || ''
 
-    setErrors(nextErrors)
-    if (Object.keys(nextErrors).length || !rep) return
+    setLines((prev) =>
+      prev.map((l) =>
+        l.key === key
+          ? {
+              ...l,
+              productId: prodId,
+              packagingId: defaultPkgId,
+              unitPrice: defaultPrice,
+            }
+          : l,
+      ),
+    )
+  }
+
+  const handleLineChange = (key: number, field: keyof OrderLine, val: string) => {
+    setLines((prev) => prev.map((l) => (l.key === key ? { ...l, [field]: val } : l)))
+  }
+
+  const handleRemoveLine = (key: number) => {
+    setLines((prev) => (prev.length > 1 ? prev.filter((l) => l.key !== key) : prev))
+  }
+
+  const subtotal = lines.reduce((sum, line) => {
+    const qty = Number(line.quantity) || 0
+    const price = Number(line.unitPrice) || 0
+    return sum + qty * price
+  }, 0)
+
+  const discountAmount = (() => {
+    const val = Number(discountValue) || 0
+    if (discountType === 'percentage') {
+      return (subtotal * Math.min(100, Math.max(0, val))) / 100
+    }
+    if (discountType === 'fixed') {
+      return Math.min(subtotal, Math.max(0, val))
+    }
+    return 0
+  })()
+
+  const total = Math.max(0, subtotal - discountAmount)
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const errs: Record<string, string> = {}
+
+    if (!distributorId) errs.distributor = 'Distributor is required.'
+    if (!warehouseId) errs.warehouse = 'Distributor delivery warehouse is required.'
+
+    lines.forEach((line, idx) => {
+      if (!line.productId) errs[`line_${idx}_product`] = 'Product is required.'
+      if (!line.quantity || Number(line.quantity) <= 0) {
+        errs[`line_${idx}_qty`] = 'Valid positive quantity required.'
+      }
+    })
+
+    if (Object.keys(errs).length > 0) {
+      setErrors(errs)
+      return
+    }
 
     setSubmitting(true)
+    setErrors({})
     try {
-      const hasDiscount = discountType !== 'none' && discountValue.trim() !== '' && !discount.error
-      const order = addSalesOrder({
-        customerId,
-        repId: rep.id,
-        repName: rep.name,
-        items: filledLines.map((line) => ({
-          productCode: line.productCode,
-          quantity: Number(line.quantity),
+      await sellInApi.createOrder({
+        distributor_id: distributorId,
+        distributor_warehouse_id: warehouseId,
+        discount_type: discountType,
+        discount_value: discountValue ? Number(discountValue) : undefined,
+        notes: notes || undefined,
+        lines: lines.map((l) => ({
+          product_id: l.productId,
+          packaging_id: l.packagingId || undefined,
+          ordered_package_quantity: Number(l.quantity),
+          unit_price: l.unitPrice ? Number(l.unitPrice) : undefined,
         })),
-        discount: hasDiscount
-          ? { type: discountType as SalesOrderDiscountType, value: Number(discountValue) }
-          : undefined,
       })
-      // Parent closes the drawer on success; submitting stays true so a
-      // stray second click cannot create a duplicate order.
-      onSaved(order)
-    } catch (err) {
+      onSaved()
+    } catch (err: any) {
+      setErrors({ general: err.message || 'Failed to create sales order.' })
+    } finally {
       setSubmitting(false)
-      setErrors({
-        general: translateSalesOrderError(
-          err instanceof Error ? err.message : String(err),
-          t,
-        ),
-      })
     }
   }
 
   if (!isOpen) return null
 
   return (
-    <div className="modal-backdrop">
-      <aside className="side-sheet side-sheet--wide">
-        <div className="sheet-head">
-          <div>
-            <span className="eyebrow">{t('sellIn.eyebrow')}</span>
-            <h2>{t('salesOrders.createTitle')}</h2>
-          </div>
-          <button className="icon-button" onClick={onClose} aria-label={t('common.close')}>
-            <X />
+    <div
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 50,
+        backgroundColor: 'rgba(0,0,0,0.5)',
+        display: 'flex',
+        justifyContent: 'flex-end',
+      }}
+    >
+      <div
+        style={{
+          width: '100%',
+          maxWidth: '560px',
+          height: '100%',
+          backgroundColor: 'var(--surface-overlay, #ffffff)',
+          color: 'var(--text-color, #1f2937)',
+          overflowY: 'auto',
+          display: 'flex',
+          flexDirection: 'column',
+          boxShadow: '-4px 0 24px rgba(0,0,0,0.15)',
+        }}
+      >
+        <div
+          style={{
+            padding: '20px 24px',
+            borderBottom: '1px solid var(--border-soft)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+          }}
+        >
+          <h2 style={{ margin: 0, fontSize: '18px' }}>{t('salesOrders.createTitle')}</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--muted-text)' }}
+          >
+            <X size={20} />
           </button>
         </div>
 
-        {errors.general && (
-          <div style={{ margin: '0 24px 16px', padding: '10px 14px', borderRadius: '8px', background: 'rgba(239, 68, 68, 0.1)', color: 'var(--rose-text)', fontSize: '13px' }}>
-            {errors.general}
-          </div>
-        )}
+        <form onSubmit={handleSubmit} style={{ padding: '24px', flex: 1, display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          {errors.general && (
+            <div style={{ padding: '10px 14px', borderRadius: '8px', background: 'rgba(239, 68, 68, 0.1)', color: 'var(--rose-text)' }}>
+              {errors.general}
+            </div>
+          )}
 
-        <div className="form-grid">
-          <label>
-            {t('salesOrders.customer')} *
+          {/* Distributor */}
+          <div>
+            <label style={{ display: 'block', fontSize: '13px', fontWeight: 500, marginBottom: '6px' }}>
+              Distributor *
+            </label>
             <select
-              value={customerId}
-              onChange={(e) => {
-                setCustomerId(e.target.value)
-                setErrors((prev) => ({ ...prev, customer: undefined }))
+              value={distributorId}
+              onChange={(e) => setDistributorId(e.target.value)}
+              disabled={loadingInitial}
+              style={{
+                width: '100%',
+                padding: '10px 12px',
+                borderRadius: '8px',
+                border: '1px solid var(--border-soft)',
+                background: 'var(--surface-raised)',
+                color: 'var(--heading-text)',
               }}
             >
-              <option value="">{t('salesOrders.selectCustomer')}</option>
-              {availableCustomers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {localizedName(c, lang)}
+              <option value="">Select commercial distributor...</option>
+              {distributors.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name} {d.name_ar ? `(${d.name_ar})` : ''} - {d.code}
                 </option>
               ))}
             </select>
-          </label>
-          <FieldError message={errors.customer} />
-
-          {isRep ? (
-            <div className="full">
-              <label style={{ display: 'block', marginBottom: '6px' }}>{t('salesOrders.representative')} *</label>
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '2px',
-                  padding: '8px 12px',
-                  borderRadius: '8px',
-                  border: '1px solid var(--border-soft)',
-                  background: 'var(--surface-raised)',
-                  opacity: 0.8,
-                }}
-              >
-                <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--heading-text)' }}>
-                  {ownRep?.name}
-                </span>
-                <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>{t('salesOrders.autoAssignedYou')}</span>
-              </div>
-            </div>
-          ) : (
-            <label>
-              {t('salesOrders.representative')} *
-              <select
-                value={repId}
-                onChange={(e) => {
-                  setRepId(e.target.value)
-                  setErrors((prev) => ({ ...prev, rep: undefined }))
-                }}
-              >
-                <option value="">{t('salesOrders.selectRepresentative')}</option>
-                {ALL_MOCK_REPS.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          <FieldError message={errors.rep} />
-
-          <div className="full">
-            <label style={{ display: 'block', marginBottom: '6px' }}>{t('salesOrders.products')} *</label>
-            {lines.map((line) => {
-              const total = lineTotal(line)
-              return (
-                <div key={line.key} className="so-line-row">
-                  <select
-                    className="so-line-select"
-                    value={line.productCode}
-                    onChange={(e) => updateLine(line.key, { productCode: e.target.value })}
-                    aria-label={t('salesOrders.product')}
-                  >
-                    <option value="">{t('salesOrders.selectProduct')}</option>
-                    {products.map((p) => {
-                      const hasPrice = priceOf(p.code) !== null
-                      const label = localizedName(p, lang)
-                      return (
-                        <option key={p.code} value={p.code} disabled={!hasPrice}>
-                          {hasPrice ? `${label} — ${formatCurrency(Number(p.price), 'EGP', lang)}` : `${label} — ${formatCurrency(undefined, 'EGP', lang)}`}
-                        </option>
-                      )
-                    })}
-                  </select>
-                  <input
-                    className="so-line-qty"
-                    type="number"
-                    min={1}
-                    step={1}
-                    placeholder={t('salesOrders.quantity')}
-                    value={line.quantity}
-                    onChange={(e) => updateLine(line.key, { quantity: e.target.value })}
-                    aria-label={t('salesOrders.quantity')}
-                  />
-                  <span className="so-line-total" style={{ fontSize: '12px', color: 'var(--muted-text)', whiteSpace: 'nowrap' }}>
-                    {total !== null ? formatCurrency(total, 'EGP', lang) : '—'}
-                  </span>
-                  <button
-                    type="button"
-                    className="icon-button so-line-del"
-                    onClick={() => removeLine(line.key)}
-                    disabled={lines.length === 1}
-                    aria-label={t('salesOrders.remove')}
-                  >
-                    <Trash2 />
-                  </button>
-                  {errors.lines?.[line.key] && (
-                    <div style={{ gridColumn: '1 / -1' }}>
-                      <FieldError message={errors.lines[line.key]} />
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-            <Button variant="secondary" onClick={() => setLines((prev) => [...prev, newLine()])}>
-              <Plus data-icon="inline-start" /> {t('salesOrders.addLine')}
-            </Button>
+            {errors.distributor && <FieldError message={errors.distributor} />}
           </div>
 
-          <div className="full so-discount-row">
-            <label>
-              {t('salesOrders.discount')}
+          {/* Destination Warehouse */}
+          <div>
+            <label style={{ display: 'block', fontSize: '13px', fontWeight: 500, marginBottom: '6px' }}>
+              Destination Warehouse Depot *
+            </label>
+            <select
+              value={warehouseId}
+              onChange={(e) => setWarehouseId(e.target.value)}
+              disabled={!distributorId || warehouses.length === 0}
+              style={{
+                width: '100%',
+                padding: '10px 12px',
+                borderRadius: '8px',
+                border: '1px solid var(--border-soft)',
+                background: 'var(--surface-raised)',
+                color: 'var(--heading-text)',
+              }}
+            >
+              <option value="">
+                {!distributorId ? 'Select distributor first' : warehouses.length === 0 ? 'No active warehouses' : 'Select warehouse depot...'}
+              </option>
+              {warehouses.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name} {w.code ? `(${w.code})` : ''} - {w.governorate || ''}
+                </option>
+              ))}
+            </select>
+            {errors.warehouse && <FieldError message={errors.warehouse} />}
+          </div>
+
+          {/* Order Lines */}
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+              <label style={{ fontSize: '13px', fontWeight: 600 }}>Products & Quantities *</label>
+              <Button type="button" variant="secondary" onClick={() => setLines((p) => [...p, newLine()])}>
+                <Plus size={14} data-icon="inline-start" /> Add Product
+              </Button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              {lines.map((line, idx) => {
+                const prod = products.find((p) => p.id === line.productId)
+                const packagings = prod?.packagings || []
+
+                return (
+                  <div
+                    key={line.key}
+                    style={{
+                      padding: '12px',
+                      borderRadius: '8px',
+                      border: '1px solid var(--border-soft)',
+                      background: 'var(--surface-raised)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <select
+                        value={line.productId}
+                        onChange={(e) => handleProductChange(line.key, e.target.value)}
+                        style={{
+                          flex: 1,
+                          padding: '8px 10px',
+                          borderRadius: '6px',
+                          border: '1px solid var(--border-soft)',
+                          background: 'var(--surface-base)',
+                          color: 'var(--heading-text)',
+                        }}
+                      >
+                        <option value="">Select product...</option>
+                        {products.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} ({p.code})
+                          </option>
+                        ))}
+                      </select>
+                      {lines.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveLine(line.key)}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            color: 'var(--rose-text)',
+                            cursor: 'pointer',
+                            padding: '6px',
+                          }}
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      {packagings.length > 0 && (
+                        <select
+                          value={line.packagingId}
+                          onChange={(e) => handleLineChange(line.key, 'packagingId', e.target.value)}
+                          style={{
+                            flex: 1,
+                            padding: '8px 10px',
+                            borderRadius: '6px',
+                            border: '1px solid var(--border-soft)',
+                            background: 'var(--surface-base)',
+                            color: 'var(--heading-text)',
+                          }}
+                        >
+                          {packagings.map((pkg) => (
+                            <option key={pkg.id} value={pkg.id}>
+                              {pkg.package_type} (×{pkg.conversion_factor})
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      <input
+                        type="number"
+                        min="1"
+                        placeholder="Quantity"
+                        value={line.quantity}
+                        onChange={(e) => handleLineChange(line.key, 'quantity', e.target.value)}
+                        style={{
+                          width: '100px',
+                          padding: '8px 10px',
+                          borderRadius: '6px',
+                          border: '1px solid var(--border-soft)',
+                          background: 'var(--surface-base)',
+                          color: 'var(--heading-text)',
+                        }}
+                      />
+                      <input
+                        type="number"
+                        step="0.01"
+                        placeholder="Unit Price"
+                        value={line.unitPrice}
+                        onChange={(e) => handleLineChange(line.key, 'unitPrice', e.target.value)}
+                        style={{
+                          width: '110px',
+                          padding: '8px 10px',
+                          borderRadius: '6px',
+                          border: '1px solid var(--border-soft)',
+                          background: 'var(--surface-base)',
+                          color: 'var(--heading-text)',
+                        }}
+                      />
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+
+          {/* Discount */}
+          <div style={{ display: 'flex', gap: '12px' }}>
+            <div style={{ flex: 1 }}>
+              <label style={{ display: 'block', fontSize: '13px', marginBottom: '4px' }}>Discount Type</label>
               <select
                 value={discountType}
-                onChange={(e) => {
-                  setDiscountType(e.target.value as 'none' | SalesOrderDiscountType)
-                  setDiscountValue('')
-                  setErrors((prev) => ({ ...prev, discount: undefined }))
+                onChange={(e) => setDiscountType(e.target.value as any)}
+                style={{
+                  width: '100%',
+                  padding: '8px 10px',
+                  borderRadius: '6px',
+                  border: '1px solid var(--border-soft)',
+                  background: 'var(--surface-raised)',
+                  color: 'var(--heading-text)',
                 }}
               >
-                <option value="none">{t('salesOrders.discountNone')}</option>
-                <option value="percentage">{t('salesOrders.discountPercentage')}</option>
-                <option value="fixed">{t('salesOrders.discountFixed')}</option>
+                <option value="none">No Discount</option>
+                <option value="percentage">Percentage (%)</option>
+                <option value="fixed">Fixed Amount (EGP)</option>
               </select>
-            </label>
+            </div>
             {discountType !== 'none' && (
-              <label>
-                {t('salesOrders.discountValueLabel')} *
+              <div style={{ width: '130px' }}>
+                <label style={{ display: 'block', fontSize: '13px', marginBottom: '4px' }}>
+                  {discountType === 'percentage' ? 'Percent' : 'Amount'}
+                </label>
                 <input
                   type="number"
-                  min={0}
-                  max={discountType === 'percentage' ? 100 : undefined}
+                  min="0"
                   step="0.01"
                   value={discountValue}
-                  onChange={(e) => {
-                    setDiscountValue(e.target.value)
-                    setErrors((prev) => ({ ...prev, discount: undefined }))
+                  onChange={(e) => setDiscountValue(e.target.value)}
+                  style={{
+                    width: '100%',
+                    padding: '8px 10px',
+                    borderRadius: '6px',
+                    border: '1px solid var(--border-soft)',
+                    background: 'var(--surface-raised)',
+                    color: 'var(--heading-text)',
+                    boxSizing: 'border-box',
                   }}
-                  placeholder={t('salesOrders.discountValuePlaceholder')}
                 />
-                <FieldError message={errors.discount ?? discount.error} />
-              </label>
+              </div>
             )}
           </div>
 
+          {/* Notes */}
+          <div>
+            <label style={{ display: 'block', fontSize: '13px', marginBottom: '4px' }}>Notes</label>
+            <textarea
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Commercial instructions or reference..."
+              style={{
+                width: '100%',
+                padding: '8px 10px',
+                borderRadius: '6px',
+                border: '1px solid var(--border-soft)',
+                background: 'var(--surface-raised)',
+                color: 'var(--heading-text)',
+                boxSizing: 'border-box',
+              }}
+            />
+          </div>
+
+          {/* Financial Summary */}
           <div
-            className="full"
             style={{
-              borderTop: '1px solid var(--border-soft)',
-              paddingTop: '12px',
-              marginTop: '4px',
+              padding: '16px',
+              borderRadius: '8px',
+              backgroundColor: 'var(--surface-raised)',
+              border: '1px solid var(--border-soft)',
+              fontSize: '13px',
               display: 'flex',
               flexDirection: 'column',
               gap: '6px',
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', fontSize: '13px', color: 'var(--muted-text)' }}>
-              <span>{t('salesOrders.subtotal')}</span>
-              <span style={{ whiteSpace: 'nowrap' }}>{formatCurrency(subtotal, 'EGP', lang)}</span>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--muted-text)' }}>Subtotal:</span>
+              <strong>{formatCurrency(subtotal, 'EGP', lang)}</strong>
             </div>
-            {discount.amount > 0 && (
-              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', fontSize: '13px', color: 'var(--muted-text)' }}>
-                <span>
-                  {t('salesOrders.discount')}
-                  {discount.percent !== null ? ` (${discount.percent}%)` : ''}
-                </span>
-                <span style={{ whiteSpace: 'nowrap', color: 'var(--green-text, #16a34a)' }}>
-                  −{formatCurrency(discount.amount, 'EGP', lang)}
-                </span>
+            {discountAmount > 0 && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--green-text, #16a34a)' }}>
+                <span>Discount:</span>
+                <span>−{formatCurrency(discountAmount, 'EGP', lang)}</span>
               </div>
             )}
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', fontSize: '14px' }}>
-              <span style={{ fontWeight: 600 }}>{t('salesOrders.total')}</span>
-              <strong style={{ whiteSpace: 'nowrap' }}>{formatCurrency(total, 'EGP', lang)}</strong>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '15px', fontWeight: 600, borderTop: '1px solid var(--border-soft)', paddingTop: '8px' }}>
+              <span>Total:</span>
+              <span>{formatCurrency(total, 'EGP', lang)}</span>
             </div>
           </div>
-        </div>
 
-        <div className="sheet-actions">
-          <Button variant="secondary" onClick={onClose}>
-            {t('common.cancel')}
-          </Button>
-          <Button variant="primary" onClick={handleSubmit} disabled={submitting} loading={submitting}>
-            <Check data-icon="inline-start" /> {submitting ? t('salesOrders.creating') : t('salesOrders.create')}
-          </Button>
-        </div>
-      </aside>
+          <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end', marginTop: 'auto', paddingTop: '16px' }}>
+            <Button type="button" variant="secondary" onClick={onClose} disabled={submitting}>
+              {t('common.cancel')}
+            </Button>
+            <Button type="submit" variant="primary" loading={submitting}>
+              Create Order
+            </Button>
+          </div>
+        </form>
+      </div>
     </div>
   )
 }

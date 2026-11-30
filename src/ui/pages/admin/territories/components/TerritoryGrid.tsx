@@ -1,18 +1,49 @@
-import { MapPin, Pencil } from 'lucide-react'
+import { MapPin, Pencil, AlertCircle, RefreshCw } from 'lucide-react'
 import { useT } from '@/lib/i18n'
 import { formatRepName } from '@/lib/format'
-import { useStore } from '@/data/mock/store'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
 import { Button } from '@/ui/design-system/components/Button'
-import { territoriesStore, type TerritoryRecord } from '../mock-data'
+import type { TerritoryItem } from '@/lib/crm/crm-service'
 
 export interface TerritoryGridProps {
-  onEditTerritory?: (terr: TerritoryRecord) => void
+  territories: TerritoryItem[]
+  isLoading?: boolean
+  error?: string | null
+  onRetry?: () => void
+  onEditTerritory?: (terr: TerritoryItem) => void
 }
 
-export function TerritoryGrid({ onEditTerritory }: TerritoryGridProps) {
+export function TerritoryGrid({
+  territories,
+  isLoading = false,
+  error = null,
+  onRetry,
+  onEditTerritory,
+}: TerritoryGridProps) {
   const { t, lang } = useT()
-  const territories = useStore(territoriesStore)
+
+  if (isLoading) {
+    return (
+      <div style={{ padding: '40px', textAlign: 'center', color: 'var(--muted-text)' }}>
+        <RefreshCw size={24} className="animate-spin" style={{ margin: '0 auto 12px' }} />
+        <p>{lang === 'ar' ? 'جاري تحميل المناطق من قاعدة البيانات...' : 'Loading territories from database...'}</p>
+      </div>
+    )
+  }
+
+  if (error) {
+    return (
+      <div style={{ padding: '32px', textAlign: 'center', background: 'rgba(239, 68, 68, 0.08)', borderRadius: '12px' }}>
+        <AlertCircle size={24} style={{ color: '#ef4444', margin: '0 auto 8px' }} />
+        <p style={{ color: '#ef4444', fontWeight: 600, margin: '0 0 12px' }}>{error}</p>
+        {onRetry && (
+          <Button variant="secondary" onClick={onRetry}>
+            {lang === 'ar' ? 'إعادة المحاولة' : 'Try Again'}
+          </Button>
+        )}
+      </div>
+    )
+  }
 
   if (territories.length === 0) {
     return <EmptyState message={t('admin.territories.emptyState')} />
@@ -22,17 +53,18 @@ export function TerritoryGrid({ onEditTerritory }: TerritoryGridProps) {
     <div className="collection-list">
       {territories.map((terr) => {
         const name = lang === 'ar' ? (terr.name_ar || terr.name) : terr.name
-        const lead = formatRepName(terr.leadRep, lang)
-        const target = lang === 'ar' ? (terr.target_ar || terr.target) : terr.target
+        const lead = terr.lead_rep ? formatRepName(terr.lead_rep, lang) : (lang === 'ar' ? 'غير محدد' : 'Unassigned')
+        const targetStr = `${terr.target_currency} ${Number(terr.target).toLocaleString()}`
         return (
           <div
-            key={terr.name}
+            key={terr.id}
             className="collection-item"
             style={{
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
               gap: '16px',
+              opacity: terr.is_active ? 1 : 0.6,
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flex: 1 }}>
@@ -40,16 +72,24 @@ export function TerritoryGrid({ onEditTerritory }: TerritoryGridProps) {
                 <MapPin />
               </div>
               <div>
-                <strong style={{ fontSize: '15px', color: 'var(--heading-text)' }}>{name}</strong>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <strong style={{ fontSize: '15px', color: 'var(--heading-text)' }}>{name}</strong>
+                  {!terr.is_active && (
+                    <span style={{ fontSize: '11px', color: 'var(--muted-text)', background: 'var(--border-soft)', padding: '2px 6px', borderRadius: '4px' }}>
+                      {lang === 'ar' ? 'مؤرشفة' : 'Archived'}
+                    </span>
+                  )}
+                </div>
                 <span style={{ fontSize: '12px', color: 'var(--muted-text)', display: 'block', marginTop: '2px' }}>
-                  {t('admin.territories.leadAccounts', { lead, count: terr.accountsCount })}
+                  {t('admin.territories.leadAccounts', { lead, count: terr.accounts_count })}
+                  {terr.region ? ` · ${terr.region}` : ''}
                 </span>
               </div>
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
               <b style={{ color: 'var(--ocean)', fontSize: '14px' }}>
-                {t('admin.territories.targetAmount', { target })}
+                {t('admin.territories.targetAmount', { target: targetStr })}
               </b>
 
               {onEditTerritory && (

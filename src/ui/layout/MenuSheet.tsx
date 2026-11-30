@@ -63,9 +63,26 @@ export function MenuSheet({
         <Languages />
         {lang === 'ar' ? 'اللغة' : 'Language'} <b>{lang === 'ar' ? 'العربية' : 'English'}</b>
       </button>
-      <button onClick={onOpenLogout}>
-        <LogOut />
-        {t('nav.logout')}
+      <button
+        onClick={onOpenLogout}
+        className="menu-logout-btn"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '12px',
+          width: '100%',
+          padding: '12px 16px',
+          borderRadius: '12px',
+          border: '1px solid rgba(239, 68, 68, 0.3)',
+          background: 'rgba(239, 68, 68, 0.1)',
+          color: '#ef4444',
+          cursor: 'pointer',
+          fontWeight: 600,
+          textAlign: 'start',
+        }}
+      >
+        <LogOut size={18} color="#ef4444" style={{ color: '#ef4444', stroke: '#ef4444' }} />
+        <span style={{ color: '#ef4444', fontWeight: 600 }}>{t('nav.logout')}</span>
       </button>
     </div>
   )

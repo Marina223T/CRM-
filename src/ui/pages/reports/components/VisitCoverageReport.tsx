@@ -1,42 +1,68 @@
 'use client'
 
-import { useMemo } from 'react'
-import { AlertCircle, Calendar, Clock, Stethoscope } from 'lucide-react'
-import type { OverdueDoctor } from '../mock-data'
-import { StatusPill } from '@/ui/design-system/components/StatusPill'
-import { Avatar } from '@/ui/design-system/components/Avatar'
+import { useState, useEffect } from 'react'
+import { Users, Building2, Gift, CheckCircle2 } from 'lucide-react'
 import { useT } from '@/lib/i18n'
-import { formatReportTerm, formatMetricValue } from '@/lib/format'
+import { reportsApi, type VisitsMedicalReport } from '@/lib/reports/reports-service'
 import type { ReportFiltersState } from './ReportFilters'
-import { useStore } from '@/data/mock/store'
-import { visitsStore } from '@/data/mock/visits'
-import { customersStore } from '@/data/mock/customers'
-import { usersStore } from '@/data/mock/users'
-import { getAuthoritativeVisitCoverage } from '@/data/mock/reportingAnalytics'
 
 export interface VisitCoverageReportProps {
   filters: ReportFiltersState
 }
 
 export function VisitCoverageReport({ filters }: VisitCoverageReportProps) {
-  const { t, lang } = useT()
+  const { lang } = useT()
+  const [data, setData] = useState<VisitsMedicalReport | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
 
-  const visits = useStore(visitsStore)
-  const customers = useStore(customersStore)
-  const users = useStore(usersStore)
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    setError(null)
 
-  const authoritative = useMemo(
-    () => getAuthoritativeVisitCoverage(filters),
-    [filters, visits, customers, users]
-  )
+    reportsApi
+      .getVisitsMedical({})
+      .then((res) => {
+        if (!cancelled) {
+          setData(res)
+          setLoading(false)
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : String(err))
+          setLoading(false)
+        }
+      })
 
-  const overdueDocs = authoritative.overdueDoctors
-  const repCoverage = authoritative.repCoverage
-  const summaryStats = authoritative.summaryStats
+    return () => {
+      cancelled = true
+    }
+  }, [filters])
+
+  if (loading) {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+        <div style={{ height: '100px', borderRadius: '16px', background: 'var(--surface-raised, #f1f5f9)', animation: 'pulse 1.5s infinite' }} />
+        <div style={{ height: '300px', borderRadius: '16px', background: 'var(--surface-raised, #f1f5f9)', animation: 'pulse 1.5s infinite' }} />
+      </div>
+    )
+  }
+
+  if (error) {
+    return (
+      <div style={{ padding: '24px', borderRadius: '16px', background: 'rgba(225,29,72,0.06)', border: '1px solid rgba(225,29,72,0.2)', color: 'var(--rose, #e11d48)' }}>
+        {error}
+      </div>
+    )
+  }
+
+  const kpis = data?.kpis
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-      {/* 3 Summary Capsules */}
+      {/* 4 Summary KPIs */}
       <div
         style={{
           display: 'grid',
@@ -44,240 +70,90 @@ export function VisitCoverageReport({ filters }: VisitCoverageReportProps) {
           gap: '16px',
         }}
       >
-        {summaryStats.map((stat) => (
-          <div
-            key={stat.label}
-            className="panel"
-            style={{
-              padding: '20px 24px',
-              borderRadius: '20px',
-              border: '1px solid var(--border-subtle)',
-            }}
-          >
-            <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--muted-text)' }}>
-              {formatReportTerm(stat.label, lang)}
-            </span>
-            <div
-              style={{
-                fontSize: '26px',
-                fontWeight: 700,
-                color: 'var(--heading-text)',
-                margin: '6px 0 2px',
-                fontVariantNumeric: 'tabular-nums',
-              }}
-            >
-              {formatMetricValue(stat.value, lang)}
-            </div>
-            <div
-              style={{
-                fontSize: '12px',
-                fontWeight: 600,
-                color: stat.isPositive ? 'var(--story-em, #3e9a78)' : 'var(--rose-text)',
-              }}
-            >
-              {formatMetricValue(stat.change, lang)}
-            </div>
+        <div className="panel" style={{ padding: '20px 24px', borderRadius: '20px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--sky, #0284c7)' }}>
+            <CheckCircle2 size={16} />
+            <span style={{ fontSize: '12px', fontWeight: 600 }}>{lang === 'ar' ? 'الزيارات المنفذة' : 'Completed Visits'}</span>
           </div>
-        ))}
-      </div>
-
-      {/* Main Chart: Coverage % & Missed Visits by Rep */}
-      <div
-        className="panel"
-        style={{
-          padding: '24px',
-          borderRadius: '24px',
-          border: '1px solid var(--border-subtle)',
-        }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            marginBottom: '20px',
-            gap: '12px',
-          }}
-        >
-          <div>
-            <h3 style={{ margin: '0 0 4px', fontSize: '16px', fontWeight: 600, color: 'var(--heading-text)' }}>
-              {t('reports.coverage.chartTitle')}
-            </h3>
-            <p style={{ margin: 0, fontSize: '13px', color: 'var(--muted-text)' }}>
-              {t('reports.coverage.chartSubtitle')}
-            </p>
+          <div style={{ fontSize: '26px', fontWeight: 800, color: 'var(--heading-text)', marginTop: '6px' }}>
+            {kpis?.completed_visits || 0}
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '16px', fontSize: '12px', color: 'var(--muted-text)' }}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ width: '12px', height: '12px', borderRadius: '3px', background: 'var(--ocean)' }} />
-              {t('reports.coverage.completedLegend')}
-            </span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ width: '12px', height: '12px', borderRadius: '3px', background: 'var(--rose)' }} />
-              {t('reports.coverage.missedLegend')}
-            </span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ width: '12px', height: '2px', background: 'var(--story-em, #3e9a78)' }} />
-              {t('reports.coverage.thresholdLegend')}
-            </span>
-          </div>
-        </div>
-
-        <div style={{ width: '100%', overflowX: 'auto' }}>
-          <div style={{ minWidth: '550px' }}>
-            <svg viewBox="0 0 650 220" style={{ width: '100%', height: 'auto', display: 'block' }}>
-              {/* Horizontal lines */}
-              {[0, 25, 50, 75, 100].map((val) => {
-                const y = 180 - (val / 100) * 150
-                return (
-                  <g key={val}>
-                    <line x1="50" y1={y} x2="620" y2={y} stroke="var(--border-subtle)" strokeDasharray="3 3" />
-                    <text x="42" y={y + 4} textAnchor="end" fontSize="10" fill="var(--muted-text)">
-                      {t('reports.coverage.callsUnit', { val })}
-                    </text>
-                  </g>
-                )
-              })}
-
-              {/* Rep Bars */}
-              {repCoverage.map((r, idx) => {
-                const slotW = (620 - 60) / Math.max(repCoverage.length, 1)
-                const groupX = 65 + idx * slotW + slotW * 0.2
-                const barW = Math.min(slotW * 0.35, 42)
-
-                const completedH = (r.completed / 100) * 150
-                const missedH = (r.missed / 100) * 150
-
-                const completedY = 180 - completedH
-                const missedY = 180 - missedH
-
-                return (
-                  <g key={r.rep}>
-                    {/* Completed Bar */}
-                    <rect
-                      x={groupX}
-                      y={completedY}
-                      width={barW}
-                      height={completedH}
-                      fill="var(--ocean)"
-                      rx="4"
-                    />
-
-                    {/* Missed Bar */}
-                    <rect
-                      x={groupX + barW + 6}
-                      y={missedY}
-                      width={barW}
-                      height={missedH}
-                      fill="var(--rose)"
-                      rx="4"
-                    />
-
-                    {/* Rep Label */}
-                    <text
-                      x={groupX + barW + 3}
-                      y="198"
-                      textAnchor="middle"
-                      fontSize="11"
-                      fontWeight="500"
-                      fill="var(--heading-text)"
-                    >
-                      {r.rep.split(' ')[0]}
-                    </text>
-                    <text
-                      x={groupX + barW + 3}
-                      y="212"
-                      textAnchor="middle"
-                      fontSize="9.5"
-                      fill={r.coveragePct >= 90 ? 'var(--story-em, #3e9a78)' : 'var(--rose-text)'}
-                    >
-                      {t('reports.coverage.covUnit', { coverage: r.coveragePct })}
-                    </text>
-                  </g>
-                )
-              })}
-            </svg>
-          </div>
-        </div>
-      </div>
-
-      {/* Rounded-row Table: Overdue Doctors List */}
-      <div
-        className="panel"
-        style={{
-          padding: '20px 24px',
-          borderRadius: '24px',
-          border: '1px solid var(--border-subtle)',
-        }}
-      >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-          <div>
-            <h3 style={{ margin: '0 0 4px', fontSize: '16px', fontWeight: 600, color: 'var(--heading-text)' }}>
-              {t('reports.coverage.tableTitle')}
-            </h3>
-            <p style={{ margin: 0, fontSize: '13px', color: 'var(--muted-text)' }}>
-              {t('reports.coverage.tableSubtitle')}
-            </p>
-          </div>
-          <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--rose-text)' }}>
-            {t('reports.coverage.overdueCount', { count: overdueDocs.length })}
+          <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
+            {lang === 'ar' ? `نسبة الإنجاز ${kpis?.completion_rate_pct ? parseFloat(kpis.completion_rate_pct).toFixed(1) : 0}% من ${kpis?.total_visits || 0} زيارة` : `Completion rate: ${kpis?.completion_rate_pct ? parseFloat(kpis.completion_rate_pct).toFixed(1) : 0}%`}
           </span>
         </div>
 
+        <div className="panel" style={{ padding: '20px 24px', borderRadius: '20px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--purple-text, #7c3aed)' }}>
+            <Users size={16} />
+            <span style={{ fontSize: '12px', fontWeight: 600 }}>{lang === 'ar' ? 'تغطية الأطباء (HCPs)' : 'Physicians Covered'}</span>
+          </div>
+          <div style={{ fontSize: '26px', fontWeight: 800, color: 'var(--heading-text)', marginTop: '6px' }}>
+            {kpis?.hcp_coverage_count || 0}
+          </div>
+          <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
+            {lang === 'ar' ? 'طبيب تمت زيارتهم فعلياً' : 'Distinct medical practitioners visited'}
+          </span>
+        </div>
+
+        <div className="panel" style={{ padding: '20px 24px', borderRadius: '20px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--ocean, #0284c7)' }}>
+            <Building2 size={16} />
+            <span style={{ fontSize: '12px', fontWeight: 600 }}>{lang === 'ar' ? 'تغطية المؤسسات (HCOs)' : 'Institutions Covered'}</span>
+          </div>
+          <div style={{ fontSize: '26px', fontWeight: 800, color: 'var(--heading-text)', marginTop: '6px' }}>
+            {kpis?.hco_coverage_count || 0}
+          </div>
+          <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
+            {lang === 'ar' ? 'مستشفيات ومراكز طبية تمت زيارتها' : 'Hospitals and clinics visited'}
+          </span>
+        </div>
+
+        <div className="panel" style={{ padding: '20px 24px', borderRadius: '20px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--emerald, #10b981)' }}>
+            <Gift size={16} />
+            <span style={{ fontSize: '12px', fontWeight: 600 }}>{lang === 'ar' ? 'العينات الموزعة' : 'Samples Distributed'}</span>
+          </div>
+          <div style={{ fontSize: '26px', fontWeight: 800, color: 'var(--emerald, #10b981)', marginTop: '6px' }}>
+            {parseFloat(kpis?.total_samples_distributed || '0').toLocaleString()}
+          </div>
+          <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
+            {lang === 'ar' ? 'عينات طبية موثقة غير ملغاة' : 'Validated non-reversed medical samples'}
+          </span>
+        </div>
+      </div>
+
+      {/* Field Rep Performance & Activity Table */}
+      <div className="panel" style={{ padding: '20px', borderRadius: '18px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
+        <h3 style={{ fontSize: '15px', fontWeight: 700, margin: '0 0 16px', color: 'var(--heading-text)' }}>
+          {lang === 'ar' ? 'نشاط المندوبين والتغطية الميدانية' : 'Field Representative Activity & Coverage'}
+        </h3>
         <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: '0 8px', fontSize: '13px' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
             <thead>
-              <tr style={{ color: 'var(--muted-text)', textAlign: 'start', fontSize: '11px', textTransform: 'uppercase' }}>
-                <th style={{ padding: '8px 12px' }}>{t('reports.coverage.thDoctor')}</th>
-                <th style={{ padding: '8px 12px' }}>{t('reports.coverage.thSpecialty')}</th>
-                <th style={{ padding: '8px 12px' }}>{t('reports.coverage.thTerritory')}</th>
-                <th style={{ padding: '8px 12px' }}>{t('reports.coverage.thAssignedRep')}</th>
-                <th style={{ padding: '8px 12px' }}>{t('reports.coverage.thLastVisit')}</th>
-                <th style={{ padding: '8px 12px', textAlign: 'right' }}>{t('reports.coverage.thDaysOverdue')}</th>
-                <th style={{ padding: '8px 12px', textAlign: 'center' }}>{t('reports.coverage.thUrgency')}</th>
+              <tr style={{ borderBottom: '1.5px solid var(--border-subtle, #e2e8f0)', textAlign: 'start' }}>
+                <th style={{ padding: '10px 12px' }}>{lang === 'ar' ? 'المندوب' : 'Representative'}</th>
+                <th style={{ padding: '10px 12px', textAlign: 'end' }}>{lang === 'ar' ? 'إجمالي المخطط' : 'Total Planned'}</th>
+                <th style={{ padding: '10px 12px', textAlign: 'end' }}>{lang === 'ar' ? 'المنفذ' : 'Completed'}</th>
+                <th style={{ padding: '10px 12px', textAlign: 'end' }}>{lang === 'ar' ? 'الملغى' : 'Cancelled'}</th>
+                <th style={{ padding: '10px 12px', textAlign: 'end' }}>{lang === 'ar' ? 'العينات' : 'Samples'}</th>
               </tr>
             </thead>
             <tbody>
-              {overdueDocs.length === 0 ? (
+              {data?.by_rep.length === 0 ? (
                 <tr>
-                  <td colSpan={7} style={{ textAlign: 'center', padding: '24px', color: 'var(--muted-text)' }}>
-                    No overdue accounts. All accounts are within cycle frequency.
+                  <td colSpan={5} style={{ padding: '24px', textAlign: 'center', color: 'var(--muted-text)' }}>
+                    {lang === 'ar' ? 'لا توجد بيانات للفترة المحددة' : 'No records found for the selected period'}
                   </td>
                 </tr>
               ) : (
-                overdueDocs.map((doc) => (
-                  <tr
-                    key={doc.id}
-                    style={{
-                      background: 'var(--input-bg)',
-                      borderRadius: '14px',
-                    }}
-                  >
-                    <td style={{ padding: '12px 14px', borderTopLeftRadius: '14px', borderBottomLeftRadius: '14px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <Stethoscope style={{ width: '16px', height: '16px', color: 'var(--ocean)' }} />
-                        <div>
-                          <div style={{ fontWeight: 600, color: 'var(--heading-text)' }}>{doc.name}</div>
-                          <div style={{ fontSize: '11px', color: 'var(--muted-text)' }}>{doc.clinic}</div>
-                        </div>
-                      </div>
-                    </td>
-                    <td style={{ padding: '12px', color: 'var(--heading-text)' }}>{doc.specialty}</td>
-                    <td style={{ padding: '12px', color: 'var(--muted-text)' }}>{doc.territory}</td>
-                    <td style={{ padding: '12px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <Avatar initials={doc.assignedRep.split(' ').map((n) => n[0]).join('')} size="sm" />
-                        <span style={{ fontSize: '12px', color: 'var(--heading-text)' }}>{doc.assignedRep}</span>
-                      </div>
-                    </td>
-                    <td style={{ padding: '12px', color: 'var(--muted-text)' }}>{doc.lastVisit}</td>
-                    <td style={{ padding: '12px', textAlign: 'right', fontWeight: 600, color: 'var(--rose-text)' }}>
-                      {t('reports.coverage.daysPlus', { days: doc.daysOverdue })}
-                    </td>
-                    <td style={{ padding: '12px 14px', textAlign: 'center', borderTopRightRadius: '14px', borderBottomRightRadius: '14px' }}>
-                      <StatusPill status={doc.daysOverdue > 20 ? 'Overdue' : 'Pending'} />
-                    </td>
+                data?.by_rep.map((r) => (
+                  <tr key={r.rep_id} style={{ borderBottom: '1px solid var(--border-subtle, #f1f5f9)' }}>
+                    <td style={{ padding: '12px', fontWeight: 600 }}>{r.rep_name}</td>
+                    <td style={{ padding: '12px', textAlign: 'end' }}>{r.total_visits}</td>
+                    <td style={{ padding: '12px', textAlign: 'end', fontWeight: 600, color: 'var(--emerald, #10b981)' }}>{r.completed_visits}</td>
+                    <td style={{ padding: '12px', textAlign: 'end', color: r.cancelled_visits > 0 ? 'var(--rose, #e11d48)' : 'var(--muted-text)' }}>{r.cancelled_visits}</td>
+                    <td style={{ padding: '12px', textAlign: 'end', fontWeight: 600 }}>{parseFloat(r.samples_count).toLocaleString()}</td>
                   </tr>
                 ))
               )}

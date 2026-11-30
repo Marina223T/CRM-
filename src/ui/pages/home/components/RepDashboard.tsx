@@ -287,11 +287,11 @@ export function RepDashboard({
           <div
             className="dashboard-card-section"
             style={{
-              background: '#FFFFFF',
+              background: 'var(--surface, #FFFFFF)',
               borderRadius: '20px',
-              border: '1.5px solid #E2E8F0',
+              border: '1.5px solid var(--border-soft, #E2E8F0)',
               padding: '24px',
-              boxShadow: '0 2px 12px rgba(15, 23, 42, 0.03)',
+              boxShadow: 'var(--card-shadow, 0 2px 12px rgba(15, 23, 42, 0.03))',
               display: 'flex',
               flexDirection: 'column',
               justifyContent: 'flex-start',
@@ -302,11 +302,11 @@ export function RepDashboard({
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <Stethoscope style={{ width: '18px', height: '18px', color: '#0D9488' }} />
-                  <h4 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#0F172A' }}>
+                  <h4 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: 'var(--heading-text, #0F172A)' }}>
                     {isAr ? 'جدول زيارات اليوم الميداني' : "Today's Detailing Schedule & Route"}
                   </h4>
                 </div>
-                <p style={{ margin: '3px 0 0 0', fontSize: '0.8rem', color: '#64748B' }}>
+                <p style={{ margin: '3px 0 0 0', fontSize: '0.8rem', color: 'var(--muted-text, #64748B)' }}>
                   {isAr ? 'قائمة الأطباء المجدولين لزيارتهم اليوم في منطقتك' : 'Planned doctor and clinic stops for your route today'}
                 </p>
               </div>

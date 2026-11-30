@@ -1,5 +1,5 @@
-import { useState, useRef, useMemo } from 'react'
-import { Plus, Users, Edit3, Building2, Stethoscope, CheckCircle2 } from 'lucide-react'
+import { useState, useRef, useMemo, useEffect, useCallback } from 'react'
+import { Plus, Users, Edit3, Building2, Stethoscope, CheckCircle2, RefreshCw, AlertCircle } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { Chip } from '@/ui/design-system/components/Chip'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
@@ -11,9 +11,9 @@ import { EditCustomerDrawer } from './components/EditCustomerDrawer'
 import { customersStore, updateCustomer, type Customer } from '@/data/mock/customers'
 import { filterCustomersByScope } from '@/data/mock/dataScope'
 import type { UserRole } from '@/lib/auth/types'
-import { useStore } from '@/data/mock/store'
 import { useT } from '@/lib/i18n'
 import { SPECIALTY_AR, CLASSIFICATION_AR, CLIENT_REGION_AR } from './mock-data'
+import { crmService, type ClientUnifiedItem } from '@/lib/crm/crm-service'
 
 export interface ClientsPageProps {
   onAdd: () => void
@@ -39,7 +39,54 @@ export default function ClientsPage({
   businessUnit,
 }: ClientsPageProps) {
   const { t, lang } = useT()
-  const customers = useStore(customersStore).filter((c) => !c.deleted_at)
+  const [dbClients, setDbClients] = useState<Customer[]>([])
+  const [isLoading, setIsLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+
+  const loadClients = useCallback(async () => {
+    setIsLoading(true)
+    setLoadError(null)
+    try {
+      const res = await crmService.fetchUnifiedClients()
+      const mapped: Customer[] = res.items.map((item) => ({
+        id: item.id,
+        name: item.name,
+        name_ar: item.name_ar || undefined,
+        meta: item.meta,
+        status: item.status,
+        active: item.active,
+        specialty: item.specialty,
+        classification: item.classification,
+        region: item.region,
+        repName: item.rep_name || 'Unassigned',
+        rep_id: item.rep_id || undefined,
+        phone: item.phone || undefined,
+        email: item.email || undefined,
+        address: item.address || undefined,
+        notes: item.notes || undefined,
+        relationshipStatus: item.relationship_status || undefined,
+        clientCategory: item.client_category,
+        hcpType: item.client_category === 'hcp' ? (item.entity_type as any) : undefined,
+        hcoType: item.client_category === 'hco' ? (item.entity_type as any) : undefined,
+        type: item.entity_type === 'pharmacy' ? 'pharmacy' : (item.client_category === 'hco' ? 'pharmacy' : 'doctor'),
+        associatedHcoIds: item.associated_hco_ids,
+        associatedHcoNames: item.associated_hco_names,
+        associatedHcpIds: item.associated_hcp_ids,
+        associatedHcpNames: item.associated_hcp_names,
+      }))
+      setDbClients(mapped)
+    } catch (err: any) {
+      setLoadError(err?.message || (lang === 'ar' ? 'فشل تحميل بيانات العملاء' : 'Failed to load clients'))
+    } finally {
+      setIsLoading(false)
+    }
+  }, [lang])
+
+  useEffect(() => {
+    loadClients()
+  }, [loadClients])
+
+  const customers = dbClients
   const [searchQuery, setSearchQuery] = useState('')
   const [viewMode, setViewMode] = useState<'list' | 'cards'>('list')
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null)
@@ -277,6 +324,9 @@ export default function ClientsPage({
           <p className="story">{t('clients.subtitle')}</p>
         </div>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <Button variant="secondary" onClick={loadClients} disabled={isLoading}>
+            <RefreshCw size={14} className={isLoading ? 'animate-spin' : ''} /> {lang === 'ar' ? 'تحديث' : 'Refresh'}
+          </Button>
           <Button variant="secondary" onClick={onAddPharmacy || onAdd}>
             <Building2 size={15} /> {lang === 'ar' ? 'إضافة صيدلية' : 'Add Pharmacy'}
           </Button>
@@ -557,20 +607,34 @@ export default function ClientsPage({
       )}
 
       {/* Collection items in List or Cards layout */}
-      <div
-        className="collection-list"
-        style={
-          viewMode === 'cards'
-            ? { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '14px' }
-            : undefined
-        }
-      >
-        {sortedClients.length > 0 ? (
-          sortedClients.map((client) => {
-            const canEdit = isCustomerEditable(client)
-            const isHco = client.clientCategory === 'hco' || client.type === 'pharmacy'
+      {isLoading ? (
+        <div style={{ padding: '48px', textAlign: 'center', color: 'var(--muted-text)' }}>
+          <RefreshCw size={24} className="animate-spin" style={{ margin: '0 auto 12px' }} />
+          <p>{lang === 'ar' ? 'جاري تحميل سجلات العملاء من قاعدة البيانات...' : 'Loading customer records from database...'}</p>
+        </div>
+      ) : loadError ? (
+        <div style={{ padding: '32px', textAlign: 'center', background: 'rgba(239, 68, 68, 0.08)', borderRadius: '12px' }}>
+          <AlertCircle size={24} style={{ color: '#ef4444', margin: '0 auto 8px' }} />
+          <p style={{ color: '#ef4444', fontWeight: 600, margin: '0 0 12px' }}>{loadError}</p>
+          <Button variant="secondary" onClick={loadClients}>
+            {lang === 'ar' ? 'إعادة المحاولة' : 'Try Again'}
+          </Button>
+        </div>
+      ) : (
+        <div
+          className="collection-list"
+          style={
+            viewMode === 'cards'
+              ? { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '14px' }
+              : undefined
+          }
+        >
+          {sortedClients.length > 0 ? (
+            sortedClients.map((client) => {
+              const canEdit = isCustomerEditable(client)
+              const isHco = client.clientCategory === 'hco' || client.type === 'pharmacy'
 
-            if (viewMode === 'cards') {
+              if (viewMode === 'cards') {
               return (
                 <div
                   key={client.id || client.name}
@@ -681,7 +745,8 @@ export default function ClientsPage({
         ) : (
           <EmptyState message={t('clients.noMatch')} />
         )}
-      </div>
+        </div>
+      )}
 
       {/* Edit Customer Drawer */}
       <EditCustomerDrawer
@@ -691,16 +756,20 @@ export default function ClientsPage({
         role={role === 'rep' ? 'rep' : 'admin'}
         currentUserName={currentUserName}
         onSave={(updated, previous) => {
+          loadClients()
           showUndoToast(t('clients.savedChanges', { name: updated.name }), () => {
             if (previous.id) {
               updateCustomer(previous.id, previous)
+              loadClients()
             }
           })
         }}
         onDelete={(deleted) => {
+          loadClients()
           showUndoToast(t('clients.deleted', { name: deleted.name }), () => {
             if (deleted.id) {
               updateCustomer(deleted.id, { deleted_at: null })
+              loadClients()
             }
           })
         }}

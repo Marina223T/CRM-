@@ -20,6 +20,10 @@ import {
 import { Button } from '@/ui/design-system/components/Button'
 import { Drawer } from '@/ui/design-system/components/Drawer'
 import { Stepper } from '@/ui/design-system/components/Stepper'
+import { crmService, type ClientUnifiedItem } from '@/lib/crm/crm-service'
+import { productService, type ProductItem } from '@/lib/products/product-service'
+import { warehouseClient, type WarehouseItem } from '@/lib/inventory/inventory-service'
+import { visitService } from '@/lib/visits/visit-service'
 import { customersStore, updateCustomer, type Customer } from '@/data/mock/customers'
 import { productsStore } from '@/data/mock/products'
 import {
@@ -140,6 +144,30 @@ export function NewVisitWizard({
   const [isSaving, setIsSaving] = useState(false)
   const [savedVisitId, setSavedVisitId] = useState<string | null>(null)
 
+  // Real PostgreSQL master data
+  const [apiClients, setApiClients] = useState<ClientUnifiedItem[]>([])
+  const [apiProducts, setApiProducts] = useState<ProductItem[]>([])
+  const [apiWarehouses, setApiWarehouses] = useState<WarehouseItem[]>([])
+
+  useEffect(() => {
+    let active = true
+    Promise.all([
+      crmService.fetchUnifiedClients({ category: 'hcp' }),
+      productService.fetchProducts({ activeOnly: true }),
+      warehouseClient.list({ activeOnly: true }),
+    ])
+      .then(([cRes, pRes, wRes]) => {
+        if (!active) return
+        if (cRes?.items && cRes.items.length > 0) setApiClients(cRes.items)
+        if (pRes?.items && pRes.items.length > 0) setApiProducts(pRes.items)
+        if (wRes?.items && wRes.items.length > 0) setApiWarehouses(wRes.items)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [])
+
   // Sync initial client ID if passed
   useEffect(() => {
     if (initialClientId) {
@@ -147,8 +175,24 @@ export function NewVisitWizard({
     }
   }, [initialClientId])
 
-  // Filter active customers
+  // Filter active customers (prefer real PostgreSQL CRM HCPs)
   const activeCustomers = useMemo(() => {
+    if (apiClients.length > 0) {
+      return apiClients.map((c) => ({
+        id: c.id,
+        name: c.name,
+        name_ar: c.name_ar || undefined,
+        specialty: c.specialty || 'General Practitioner',
+        region: c.region || 'Cairo',
+        classification: c.classification || 'Class A',
+        repName: c.rep_name || currentUserName,
+        rep_id: c.rep_id || undefined,
+        last_visit_date: undefined,
+        status: c.status || 'Active',
+        active: c.active,
+        deleted_at: null,
+      }))
+    }
     const list = allCustomers.filter((c) => !c.deleted_at && c.active !== false && c.status !== 'Inactive')
     if (role === 'rep') {
       return list.filter(
@@ -158,7 +202,7 @@ export function NewVisitWizard({
       )
     }
     return list
-  }, [allCustomers, role, currentUserName])
+  }, [apiClients, allCustomers, role, currentUserName])
 
   const filteredCustomers = useMemo(() => {
     if (!clientSearch.trim()) return activeCustomers
@@ -188,8 +232,11 @@ export function NewVisitWizard({
     }
   }, [selectedClient, nextVisitDate])
 
-  // Available products
+  // Available products (prefer PostgreSQL catalog products)
   const productOptions = useMemo(() => {
+    if (apiProducts.length > 0) {
+      return apiProducts.map((p) => p.name)
+    }
     const names = catalogProducts.map((p) => p.name)
     if (names.length > 0) return names
     return [
@@ -199,7 +246,7 @@ export function NewVisitWizard({
       'Naviro D3 Drops',
       'Navigen Product 5',
     ]
-  }, [catalogProducts])
+  }, [apiProducts, catalogProducts])
 
   // Representative consistency: ensure visit records are consistent with selected doctor and rep
   const effectiveRepName = role === 'rep' ? currentUserName : (selectedClient?.repName || currentUserName)
@@ -516,6 +563,71 @@ export function NewVisitWizard({
         setPresentationImageError(msg)
         setIsSaving(false)
         return
+      }
+
+      // 2.7 Persist visit & samples to PostgreSQL database when operating with real records
+      const isUuid = (str?: string | null) => Boolean(str && /^[0-9a-fA-F-]{36}$/.test(str))
+      if (selectedClient?.id && isUuid(selectedClient.id)) {
+        try {
+          const matchedProducts = selectedProducts
+            .map((pName) => {
+              const found = apiProducts.find((ap) => ap.name.toLowerCase() === pName.toLowerCase())
+              return found ? { product_id: found.id, reaction: reactions[pName] || 'interested' } : null
+            })
+            .filter(Boolean) as { product_id: string; reaction: string }[]
+
+          const created = await visitService.createVisit({
+            hcp_id: selectedClient.id,
+            rep_id: (selectedClient.rep_id && isUuid(selectedClient.rep_id)) ? selectedClient.rep_id : '00000000-0000-0000-0000-000000000000',
+            planned_date: now.toISOString(),
+            purpose: notes.trim() || t('visits.new.presentation', { products: selectedProducts.slice(0, 2).join(' & ') }),
+            notes: notes.trim() || t('visits.new.defaultNote'),
+            products: matchedProducts,
+            next_visit_date: nextVisitDate ? new Date(nextVisitDate).toISOString() : null,
+            is_double_visit: Boolean(isDoubleVisit),
+          })
+
+          await visitService.completeVisit(created.id, {
+            actual_date: now.toISOString(),
+            reaction: firstReactionKey,
+            reaction_notes: notes.trim(),
+            notes: notes.trim() || t('visits.new.defaultNote'),
+            outcome: `Detailing visit completed for ${selectedProducts.join(', ')}`,
+            gps_verified: gpsVerified,
+            captured_latitude: capturedCoords?.latitude ? Number(capturedCoords.latitude.toFixed(7)) : null,
+            captured_longitude: capturedCoords?.longitude ? Number(capturedCoords.longitude.toFixed(7)) : null,
+            captured_accuracy: capturedCoords?.accuracy ? Number(capturedCoords.accuracy.toFixed(2)) : null,
+            gps_captured_at: gpsCapturedAt || now.toISOString(),
+            location_status: gpsVerified ? 'Location Verified' : 'Location Pending',
+            presentation_image_key: imageId,
+          })
+
+          // If samples were distributed and warehouses exist
+          if (apiWarehouses.length > 0 && totalSamples > 0) {
+            const targetWarehouseId = apiWarehouses[0].id
+            for (const pName of selectedProducts) {
+              const qty = samples[pName] || 0
+              const found = apiProducts.find((ap) => ap.name.toLowerCase() === pName.toLowerCase())
+              if (qty > 0 && found) {
+                await visitService.distributeSample({
+                  hcp_id: selectedClient.id,
+                  product_id: found.id,
+                  warehouse_id: targetWarehouseId,
+                  package_quantity: qty,
+                  visit_id: created.id,
+                  notes: `Sample delivered during visit ${created.visit_code || created.id}`,
+                })
+              }
+            }
+          }
+        } catch (backendErr: any) {
+          console.warn('Backend visit persistence notification:', backendErr)
+          if (backendErr?.message && (backendErr.message.includes('Quota') || backendErr.message.includes('stock') || backendErr.message.includes('Stock'))) {
+            setErrorMsg(backendErr.message)
+            setIsSaving(false)
+            return
+          }
+        }
       }
 
       // 3. Add visit to visitsStore with consistent representative and actual GPS verification

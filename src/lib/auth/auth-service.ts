@@ -1,50 +1,109 @@
-import { MOCK_USERS, findUserByEmail, getStoredUsers, saveStoredUsers, updateStoredUser, saveUserOverride } from './mock-users'
-import type { User, AuthSession, UserStatus } from './types'
+import type { User, AuthSession, UserStatus, UserRole } from './types'
 import { getDefaultPermissions } from './permissions'
 
-const STORAGE_KEY = 'navigen_session'
-const MOCK_VERIFY_CODE = '123456'
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1'
+
+/**
+ * Session user cache key — stores ONLY non-sensitive user profile data for
+ * fast UI hydration. The actual session token is in an HttpOnly cookie and
+ * is NEVER stored here or exposed to JavaScript.
+ */
+const SESSION_USER_CACHE_KEY = 'navigen_user_cache'
+
+// Helper to convert backend user response to frontend User model
+export function mapBackendUserToFrontend(backendUser: any): User {
+  let status: UserStatus = 'active'
+  if (backendUser.approval_status === 'pending') {
+    status = 'pending'
+  } else if (backendUser.approval_status === 'rejected') {
+    status = 'rejected'
+  } else if (!backendUser.is_active) {
+    status = 'disabled'
+  }
+
+  const role = (backendUser.role || 'rep') as UserRole
+  const defaultPerms = getDefaultPermissions(role)
+
+  const perms = backendUser.permissions
+    ? {
+        pages: backendUser.permissions.pages || defaultPerms.pages,
+        canEditPrices: backendUser.permissions.can_edit_prices ?? defaultPerms.canEditPrices,
+        canApproveInvoices: backendUser.permissions.can_approve_invoices ?? defaultPerms.canApproveInvoices,
+        canExport: backendUser.permissions.can_export ?? defaultPerms.canExport,
+        canDeleteData: backendUser.permissions.can_delete_data ?? defaultPerms.canDeleteData,
+      }
+    : defaultPerms
+
+  return {
+    id: backendUser.id,
+    name: backendUser.full_name,
+    email: backendUser.email,
+    phone: backendUser.phone || undefined,
+    role,
+    region: backendUser.region || undefined,
+    businessUnit: backendUser.business_unit || undefined,
+    status,
+    emailVerified: Boolean(backendUser.is_email_verified),
+    permissions: perms,
+    managerId: backendUser.manager_id || undefined,
+    requestedDate: backendUser.created_at ? backendUser.created_at.slice(0, 10) : undefined,
+  }
+}
+
+/**
+ * Read the CSRF token from the cookie set by the backend on login.
+ * This cookie is intentionally NOT HttpOnly so JS can read it for the
+ * double-submit CSRF pattern.
+ */
+function getCsrfToken(): string | null {
+  if (typeof document === 'undefined') return null
+  const match = document.cookie.match(/(?:^|;\s*)navigen_csrf=([^;]+)/)
+  return match ? decodeURIComponent(match[1]) : null
+}
+
+/**
+ * Build fetch headers including the CSRF token for state-changing requests.
+ */
+function csrfHeaders(): Record<string, string> {
+  const csrf = getCsrfToken()
+  return csrf ? { 'X-CSRF-Token': csrf } : {}
+}
 
 // ─── Sign In ─────────────────────────────────────────────
 export async function signIn(email: string, password: string): Promise<User> {
-  await new Promise((resolve) => setTimeout(resolve, 400))
+  const res = await fetch(`${API_BASE}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
+  })
 
-  const cleanEmail = email.trim().toLowerCase()
-  const found = findUserByEmail(cleanEmail)
+  const data = await res.json().catch(() => ({}))
 
-  if (!found || found.passwordHash !== password) {
-    throw new Error('Wrong email or password')
+  if (!res.ok) {
+    const detail = data.detail || 'Sign in failed'
+    if (detail.includes('VERIFY_EMAIL')) {
+      throw new Error('VERIFY_EMAIL')
+    }
+    if (detail.includes('PENDING_APPROVAL')) {
+      throw new Error('PENDING_APPROVAL')
+    }
+    if (detail.includes('REJECTED')) {
+      throw new Error(detail)
+    }
+    if (detail.includes('DISABLED')) {
+      throw new Error('DISABLED')
+    }
+    throw new Error(detail)
   }
 
-  const status = (found.status || 'active') as UserStatus
-
-  if (!found.emailVerified) {
-    throw new Error('VERIFY_EMAIL')
-  }
-  if (status === 'pending') {
-    throw new Error('PENDING_APPROVAL')
-  }
-  if (status === 'rejected') {
-    throw new Error('REJECTED')
-  }
-  if (status === 'disabled') {
-    throw new Error('DISABLED')
-  }
-
-  const { passwordHash: _, ...user } = found
-  const session: AuthSession = {
-    user,
-    token: `token-${user.id}-${Date.now()}`,
-  }
-
-  if (typeof window !== 'undefined') {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(session))
-  }
-
+  const user = mapBackendUserToFrontend(data.user)
+  // Cache only user profile data — NOT the session token
+  _cacheUser(user)
   return user
 }
 
-// ─── Sign Up ─────────────────────────────────────────────
+// ─── Sign Up (Self-Registration) ─────────────────────────
 export interface SignUpData {
   name: string
   email: string
@@ -52,185 +111,225 @@ export interface SignUpData {
   password: string
 }
 
-export async function signUp(data: SignUpData): Promise<User> {
-  await new Promise((resolve) => setTimeout(resolve, 400))
+export async function signUp(data: SignUpData): Promise<{ email: string; message: string }> {
+  const res = await fetch(`${API_BASE}/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({
+      email: data.email.trim().toLowerCase(),
+      full_name: data.name.trim(),
+      password: data.password,
+      phone: data.phone?.trim() || undefined,
+    }),
+  })
 
-  const cleanEmail = data.email.trim().toLowerCase()
-  const existing = findUserByEmail(cleanEmail)
-  if (existing) {
-    throw new Error('An account with this email already exists')
+  const resData = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const detail = resData.detail
+    if (Array.isArray(detail)) {
+      throw new Error(detail[0]?.msg || 'Registration failed')
+    }
+    throw new Error(detail || 'Registration failed')
   }
 
-  const newUser = {
-    id: `u-rep-${Date.now()}`,
-    name: data.name.trim(),
-    email: cleanEmail,
-    phone: data.phone?.trim() || undefined,
-    requestedDate: new Date().toISOString().slice(0, 10),
-    role: 'rep' as const,
-    status: 'pending' as const,
-    emailVerified: false,
-    permissions: getDefaultPermissions('rep'),
-    passwordHash: data.password,
-  }
-
-  const stored = getStoredUsers()
-  stored.push(newUser)
-  saveStoredUsers(stored)
-
-  const { passwordHash: _, ...user } = newUser
-  return user
+  return resData
 }
 
 // ─── Email Verification ──────────────────────────────────
 export async function verifyEmail(email: string, code: string): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 300))
+  const res = await fetch(`${API_BASE}/auth/verify-email`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({
+      email: email.trim().toLowerCase(),
+      code: code.trim(),
+    }),
+  })
 
-  if (code !== MOCK_VERIFY_CODE) {
-    throw new Error('Invalid verification code')
+  const resData = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(resData.detail || 'Verification failed')
   }
-
-  const found = findUserByEmail(email)
-  if (!found) {
-    throw new Error('Account not found')
-  }
-
-  updateStoredUser(email, { emailVerified: true })
-  // Also update in-memory for built-in users
-  found.emailVerified = true
 }
 
 export async function resendCode(email: string): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 300))
-  const found = findUserByEmail(email)
-  if (!found) {
-    throw new Error('Account not found')
+  const res = await fetch(`${API_BASE}/auth/resend-verification`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({
+      email: email.trim().toLowerCase(),
+    }),
+  })
+
+  const resData = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(resData.detail || 'Failed to resend code')
   }
-  // Mock: code is always 123456
 }
 
 // ─── Password Reset ──────────────────────────────────────
 export async function requestPasswordReset(email: string): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 300))
-  const found = findUserByEmail(email)
-  if (!found) {
-    throw new Error('No account found with this email')
-  }
-  // Mock: code is always 123456
-}
+  const res = await fetch(`${API_BASE}/auth/forgot-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({
+      email: email.trim().toLowerCase(),
+    }),
+  })
 
-export async function resetPassword(email: string, code: string, newPassword: string): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 400))
-
-  if (code !== MOCK_VERIFY_CODE) {
-    throw new Error('Invalid reset code')
-  }
-
-  const found = findUserByEmail(email)
-  if (!found) {
-    throw new Error('Account not found')
-  }
-
-  // Update password in built-in users
-  const builtIn = MOCK_USERS.find((u) => u.email.toLowerCase() === email.trim().toLowerCase())
-  if (builtIn) {
-    builtIn.passwordHash = newPassword
-  }
-
-  // Update password in stored users
-  updateStoredUser(email, { passwordHash: newPassword } as Partial<typeof found>)
-}
-
-// ─── Email Link Sign-In ──────────────────────────────────
-export async function signInWithEmailLink(email: string): Promise<User> {
-  await new Promise((resolve) => setTimeout(resolve, 400))
-
-  const found = findUserByEmail(email)
-  if (!found) {
-    throw new Error('No account found with this email')
-  }
-
-  if (!found.emailVerified) {
-    throw new Error('VERIFY_EMAIL')
-  }
-
-  const status = (found.status || 'active') as UserStatus
-  if (status !== 'active') {
-    throw new Error(status === 'pending' ? 'PENDING_APPROVAL' : status === 'rejected' ? 'REJECTED' : 'DISABLED')
-  }
-
-  const { passwordHash: _, ...user } = found
-  const session: AuthSession = {
-    user,
-    token: `token-${user.id}-${Date.now()}`,
-  }
-
-  if (typeof window !== 'undefined') {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(session))
-  }
-
-  return user
-}
-
-// ─── Session Management (unchanged) ─────────────────────
-export function signOut(): void {
-  if (typeof window !== 'undefined') {
-    localStorage.removeItem(STORAGE_KEY)
+  const resData = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(resData.detail || 'Failed to request password reset')
   }
 }
 
-export function getSession(): AuthSession | null {
-  if (typeof window === 'undefined') return null
+export async function resetPasswordWithToken(token: string, newPassword: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/auth/reset-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({
+      token: token.trim(),
+      new_password: newPassword,
+    }),
+  })
+
+  const resData = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(resData.detail || 'Password reset failed')
+  }
+}
+
+// ─── Invitation Acceptance ───────────────────────────────
+export async function acceptInvitation(
+  token: string,
+  password: string,
+  fullName?: string
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/auth/accept-invitation`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({
+      token: token.trim(),
+      password,
+      full_name: fullName?.trim() || undefined,
+    }),
+  })
+
+  const resData = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(resData.detail || 'Failed to accept invitation')
+  }
+}
+
+// ─── Fetch Current Authenticated User (/auth/me) ─────────
+export async function fetchCurrentUser(): Promise<User | null> {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return null
-    return JSON.parse(raw) as AuthSession
+    const res = await fetch(`${API_BASE}/auth/me`, {
+      method: 'GET',
+      credentials: 'include',
+    })
+    if (!res.ok) return null
+    const data = await res.json()
+    const user = mapBackendUserToFrontend(data)
+    _cacheUser(user)
+    return user
   } catch {
     return null
   }
 }
 
-export function setSessionUser(user: User): void {
-  if (typeof window === 'undefined') return
-  const session = getSession()
-  if (session) {
-    session.user = user
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(session))
+// ─── Sign Out ────────────────────────────────────────────
+export async function signOut(): Promise<void> {
+  try {
+    await fetch(`${API_BASE}/auth/logout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...csrfHeaders(),
+      },
+      credentials: 'include',
+    })
+  } catch {
+    // Ignore network failure on sign out
+  } finally {
+    _clearUserCache()
   }
 }
 
+// ─── Local User Profile Cache (non-sensitive, no tokens) ─────────────────
+/**
+ * Stores only the user profile object for fast UI hydration.
+ * Never stores session tokens or CSRF tokens.
+ */
+function _cacheUser(user: User): void {
+  if (typeof window === 'undefined') return
+  try {
+    localStorage.setItem(SESSION_USER_CACHE_KEY, JSON.stringify(user))
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function _clearUserCache(): void {
+  if (typeof window === 'undefined') return
+  localStorage.removeItem(SESSION_USER_CACHE_KEY)
+}
+
+export function getCachedUser(): User | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = localStorage.getItem(SESSION_USER_CACHE_KEY)
+    if (!raw) return null
+    return JSON.parse(raw) as User
+  } catch {
+    return null
+  }
+}
+
+// ─── Legacy compatibility shims (kept to avoid breaking AuthProvider) ────
+/** @deprecated Use getCachedUser() */
+export function getSession(): { user: User; token: string } | null {
+  const user = getCachedUser()
+  if (!user) return null
+  // token placeholder — the real session is in the HttpOnly cookie
+  return { user, token: '' }
+}
+
+/** @deprecated User profile is now updated via fetchCurrentUser() */
+export function setSessionUser(user: User): void {
+  _cacheUser(user)
+}
+
+/** @deprecated Use fetchCurrentUser() to sync state */
 export function updateMockUser(updatedUser: Partial<User> & { id?: string; email?: string }): void {
-  const cleanEmail = updatedUser.email?.trim().toLowerCase()
-  const userId = updatedUser.id
-
-  if (userId) {
-    saveUserOverride(userId, updatedUser)
-  }
-  if (cleanEmail) {
-    saveUserOverride(cleanEmail, updatedUser)
-  }
-
-  const found = MOCK_USERS.find(
-    (u) => (userId && u.id === userId) || (cleanEmail && u.email.toLowerCase() === cleanEmail)
-  )
-  if (found) {
-    Object.assign(found, updatedUser)
-  }
-
-  const session = getSession()
-  if (
-    session?.user &&
-    ((userId && session.user.id === userId) ||
-      (cleanEmail && session.user.email.toLowerCase() === cleanEmail))
-  ) {
-    const newSessionUser = {
-      ...session.user,
-      ...updatedUser,
-      permissions: updatedUser.permissions ? { ...updatedUser.permissions } : session.user.permissions,
-    } as User
-    setSessionUser(newSessionUser)
+  const cached = getCachedUser()
+  if (cached && (cached.id === updatedUser.id || cached.email === updatedUser.email)) {
+    const newUser = { ...cached, ...updatedUser } as User
+    _cacheUser(newUser)
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('navigen_user_updated', { detail: newSessionUser }))
+      window.dispatchEvent(new CustomEvent('navigen_user_updated', { detail: newUser }))
     }
   }
+}
+
+/** @deprecated Legacy mock — does not perform any real authentication */
+export async function signInWithEmailLink(email: string): Promise<User> {
+  const cleanEmail = email.trim().toLowerCase()
+  const user: User = {
+    id: 'link-user',
+    name: cleanEmail.split('@')[0],
+    email: cleanEmail,
+    role: 'rep',
+    status: 'active',
+    emailVerified: true,
+    permissions: getDefaultPermissions('rep'),
+  }
+  _cacheUser(user)
+  return user
 }

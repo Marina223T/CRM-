@@ -272,7 +272,25 @@ body.dark-mode .dropdown-portal,
 
 /* KPI metric cards, action centers, and dashboards in Dark Mode */
 .app-shell.dark-mode .metric-kpi-card {
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3) !important;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35) !important;
+}
+
+.app-shell.dark-mode .metric-kpi-card .metric-card-value {
+  color: #FFFFFF !important;
+}
+
+.app-shell.dark-mode .metric-kpi-card .metric-card-subtext {
+  color: #94A3B8 !important;
+}
+
+.app-shell.dark-mode input::placeholder,
+.app-shell.dark-mode textarea::placeholder {
+  color: rgba(180, 191, 204, 0.6) !important;
+}
+
+.app-shell.dark-mode select option {
+  background: var(--paper, #152840);
+  color: var(--midnight, #F0EDE6);
 }
 
 .app-shell.dark-mode .action-center-card {
@@ -446,9 +464,74 @@ body.dark-mode .dropdown-portal,
 
 /* Bottom Log out Zone (Fixed) */
 .sidebar-bottom { padding: 16px; border-top: 1px solid rgba(192, 230, 253, 0.12); flex: 0 0 auto; }
-.sidebar-logout-btn { width: 100%; height: 48px; display: flex; align-items: center; gap: 12px; padding: 0 16px; border: 0; background: transparent; color: var(--sidebar-text); font-size: 13.5px; font-weight: 500; border-radius: 99px; cursor: pointer; transition: background 0.18s, color 0.18s; white-space: nowrap; }
-.sidebar-logout-btn:hover { background: rgba(217, 121, 139, 0.25); color: var(--rose); }
+.sidebar-logout-btn,
+.sidebar-bottom .sidebar-logout-btn,
+button.sidebar-logout-btn {
+  width: 100%;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 16px;
+  border: 1px solid rgba(239, 68, 68, 0.3) !important;
+  background: rgba(239, 68, 68, 0.1) !important;
+  color: #ef4444 !important;
+  font-size: 13.5px;
+  font-weight: 600;
+  border-radius: 99px;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  white-space: nowrap;
+}
+.sidebar-logout-btn:hover,
+.sidebar-bottom .sidebar-logout-btn:hover,
+button.sidebar-logout-btn:hover {
+  background: rgba(239, 68, 68, 0.22) !important;
+  color: #f87171 !important;
+  border-color: rgba(239, 68, 68, 0.5) !important;
+}
+.sidebar-logout-btn span,
+.sidebar-logout-btn .sidebar-item-icon,
+.sidebar-logout-btn svg {
+  color: #ef4444 !important;
+  stroke: #ef4444 !important;
+}
+.sidebar-logout-btn:hover span,
+.sidebar-logout-btn:hover .sidebar-item-icon,
+.sidebar-logout-btn:hover svg {
+  color: #f87171 !important;
+  stroke: #f87171 !important;
+}
 .app-sidebar.is-collapsed .sidebar-logout-btn { padding: 0 16px; justify-content: center; }
+
+/* Menu Sheet & Drawer Logout Buttons */
+.menu-logout-btn,
+.tablet-logout-btn {
+  color: #ef4444 !important;
+  background: rgba(239, 68, 68, 0.1) !important;
+  border: 1px solid rgba(239, 68, 68, 0.3) !important;
+  font-weight: 600 !important;
+}
+.menu-logout-btn:hover,
+.tablet-logout-btn:hover {
+  background: rgba(239, 68, 68, 0.22) !important;
+  color: #f87171 !important;
+  border-color: rgba(239, 68, 68, 0.5) !important;
+}
+.menu-logout-btn span,
+.menu-logout-btn svg,
+.tablet-logout-btn span,
+.tablet-logout-btn svg {
+  color: #ef4444 !important;
+  stroke: #ef4444 !important;
+}
+.menu-logout-btn:hover span,
+.menu-logout-btn:hover svg,
+.tablet-logout-btn:hover span,
+.tablet-logout-btn:hover svg {
+  color: #f87171 !important;
+  stroke: #f87171 !important;
+}
 
 /* Topbar legacy support */
 .topbar { height: 90px; display: flex; align-items: center; justify-content: space-between; padding: 0 5.5vw; background: var(--topbar-bg); box-shadow: var(--topbar-shadow); backdrop-filter: blur(18px); position: sticky; top: 0; z-index: 3; }
@@ -732,10 +815,38 @@ body.dark-mode .dropdown-portal,
 .collection-item > div:nth-child(2) span { font-size: 11px; color: var(--muted-text); margin-top: 4px; }
 .collection-item > svg { width: 16px; color: var(--sky); }
 
-.status { font-size: 10px !important; border-radius: 99px; padding: 5px 9px; background: var(--green-bg); color: var(--green-text) !important; font-weight: 600; }
-.status.pending, .status.low-stock, .status.near-capacity, .status.partially-paid, .status.pending-clearance { background: var(--amber-bg); color: var(--amber-text) !important; }
-.status.rejected, .status.overdue, .status.expiring, .status.expiring-batch, .status.critical { background: var(--rose-bg); color: var(--rose-text) !important; }
-.status.inactive, .status.maintenance, .status.voided, .status.unpaid { background: var(--mist); color: var(--steel) !important; }
+.status {
+  font-size: 10.5px !important;
+  border-radius: 99px;
+  padding: 4px 10px;
+  background: var(--green-bg);
+  color: var(--green-text) !important;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  line-height: 1.3;
+}
+.status.active, .status.approved, .status.completed, .status.verified, .status.healthy, .status.achieved, .status.paid {
+  background: var(--green-bg);
+  color: var(--green-text) !important;
+}
+.status.pending, .status.pending-approval, .status.low-stock, .status.near-capacity, .status.draft, .status.partially-paid, .status.pending-clearance {
+  background: var(--amber-bg);
+  color: var(--amber-text) !important;
+}
+.status.rejected, .status.failed, .status.cancelled, .status.critical, .status.expired, .status.overdue, .status.expiring, .status.expiring-batch {
+  background: var(--rose-bg);
+  color: var(--rose-text) !important;
+}
+.status.info, .status.scheduled {
+  background: rgba(37, 99, 235, 0.15);
+  color: #3b82f6 !important;
+}
+.status.inactive, .status.maintenance, .status.voided, .status.unpaid, .status.unverified {
+  background: var(--mist);
+  color: var(--steel) !important;
+}
 
 .empty-hint { display: flex; align-items: center; justify-content: center; gap: 7px; color: var(--muted-text); font-size: 11px; margin: 30px; }
 .empty-hint svg { width: 15px; color: var(--story-em); }

@@ -137,6 +137,134 @@ export const KPI_COLORS: Record<KpiColorVariant, ColorConfig> = {
   },
 }
 
+export const KPI_COLORS_DARK: Record<KpiColorVariant, ColorConfig> = {
+  blue: {
+    bgGradient: 'linear-gradient(135deg, rgba(30, 58, 95, 0.55) 0%, rgba(21, 40, 64, 0.8) 100%)',
+    borderColor: 'rgba(96, 165, 250, 0.28)',
+    textColor: '#93C5FD',
+    subtextColor: '#94A3B8',
+    valueColor: '#FFFFFF',
+    iconBg: 'rgba(59, 130, 246, 0.22)',
+    iconColor: '#60A5FA',
+    trendBg: 'rgba(59, 130, 246, 0.2)',
+    trendColor: '#93C5FD',
+    badgeBg: 'rgba(59, 130, 246, 0.25)',
+    badgeText: '#BFDBFE',
+    sparklineColor: '#60A5FA',
+  },
+  green: {
+    bgGradient: 'linear-gradient(135deg, rgba(6, 78, 59, 0.55) 0%, rgba(21, 40, 64, 0.8) 100%)',
+    borderColor: 'rgba(52, 211, 153, 0.28)',
+    textColor: '#6EE7B7',
+    subtextColor: '#94A3B8',
+    valueColor: '#FFFFFF',
+    iconBg: 'rgba(16, 185, 129, 0.22)',
+    iconColor: '#34D399',
+    trendBg: 'rgba(16, 185, 129, 0.2)',
+    trendColor: '#6EE7B7',
+    badgeBg: 'rgba(16, 185, 129, 0.25)',
+    badgeText: '#A7F3D0',
+    sparklineColor: '#34D399',
+  },
+  orange: {
+    bgGradient: 'linear-gradient(135deg, rgba(120, 53, 15, 0.55) 0%, rgba(21, 40, 64, 0.8) 100%)',
+    borderColor: 'rgba(251, 191, 36, 0.28)',
+    textColor: '#FCD34D',
+    subtextColor: '#94A3B8',
+    valueColor: '#FFFFFF',
+    iconBg: 'rgba(245, 158, 11, 0.22)',
+    iconColor: '#FBBF24',
+    trendBg: 'rgba(245, 158, 11, 0.2)',
+    trendColor: '#FCD34D',
+    badgeBg: 'rgba(245, 158, 11, 0.25)',
+    badgeText: '#FDE68A',
+    sparklineColor: '#FBBF24',
+  },
+  red: {
+    bgGradient: 'linear-gradient(135deg, rgba(127, 29, 29, 0.55) 0%, rgba(21, 40, 64, 0.8) 100%)',
+    borderColor: 'rgba(248, 113, 113, 0.28)',
+    textColor: '#FCA5A5',
+    subtextColor: '#94A3B8',
+    valueColor: '#FFFFFF',
+    iconBg: 'rgba(239, 68, 68, 0.22)',
+    iconColor: '#F87171',
+    trendBg: 'rgba(239, 68, 68, 0.2)',
+    trendColor: '#FCA5A5',
+    badgeBg: 'rgba(239, 68, 68, 0.25)',
+    badgeText: '#FECACA',
+    sparklineColor: '#F87171',
+  },
+  purple: {
+    bgGradient: 'linear-gradient(135deg, rgba(88, 28, 135, 0.55) 0%, rgba(21, 40, 64, 0.8) 100%)',
+    borderColor: 'rgba(192, 132, 252, 0.28)',
+    textColor: '#D8B4FE',
+    subtextColor: '#94A3B8',
+    valueColor: '#FFFFFF',
+    iconBg: 'rgba(168, 85, 247, 0.22)',
+    iconColor: '#C084FC',
+    trendBg: 'rgba(168, 85, 247, 0.2)',
+    trendColor: '#D8B4FE',
+    badgeBg: 'rgba(168, 85, 247, 0.25)',
+    badgeText: '#E9D5FF',
+    sparklineColor: '#C084FC',
+  },
+  teal: {
+    bgGradient: 'linear-gradient(135deg, rgba(19, 78, 74, 0.55) 0%, rgba(21, 40, 64, 0.8) 100%)',
+    borderColor: 'rgba(45, 212, 191, 0.28)',
+    textColor: '#5EEAD4',
+    subtextColor: '#94A3B8',
+    valueColor: '#FFFFFF',
+    iconBg: 'rgba(20, 184, 166, 0.22)',
+    iconColor: '#2DD4BF',
+    trendBg: 'rgba(20, 184, 166, 0.2)',
+    trendColor: '#5EEAD4',
+    badgeBg: 'rgba(20, 184, 166, 0.25)',
+    badgeText: '#99F6E4',
+    sparklineColor: '#2DD4BF',
+  },
+  navy: {
+    bgGradient: 'linear-gradient(135deg, #1A2E46 0%, #0E1B2D 100%)',
+    borderColor: 'rgba(148, 163, 184, 0.25)',
+    textColor: '#CBD5E1',
+    subtextColor: '#94A3B8',
+    valueColor: '#FFFFFF',
+    iconBg: 'rgba(255, 255, 255, 0.12)',
+    iconColor: '#38BDF8',
+    trendBg: 'rgba(56, 189, 248, 0.18)',
+    trendColor: '#7DD3FC',
+    badgeBg: 'rgba(255, 255, 255, 0.12)',
+    badgeText: '#F1F5F9',
+    sparklineColor: '#38BDF8',
+  },
+}
+
+export function useIsDarkMode() {
+  const [isDark, setIsDark] = React.useState(false)
+
+  React.useEffect(() => {
+    const check = () => {
+      if (typeof document === 'undefined') return
+      const dark =
+        document.body.classList.contains('dark-mode') ||
+        !!document.querySelector('.app-shell.dark-mode')
+      setIsDark(dark)
+    }
+
+    check()
+
+    const observer = new MutationObserver(check)
+    observer.observe(document.body, { attributes: true, attributeFilter: ['class'] })
+    const appShell = document.querySelector('.app-shell')
+    if (appShell) {
+      observer.observe(appShell, { attributes: true, attributeFilter: ['class'] })
+    }
+
+    return () => observer.disconnect()
+  }, [])
+
+  return isDark
+}
+
 // ── 1. Colorful Premium KPI Card ─────────────────────────────────────────────
 export interface MetricCardProps {
   title: string
@@ -165,7 +293,9 @@ export function MetricCard({
   highlight = false,
   badge,
 }: MetricCardProps) {
-  const theme = KPI_COLORS[variant] || KPI_COLORS.blue
+  const isDark = useIsDarkMode()
+  const colorSet = isDark ? KPI_COLORS_DARK : KPI_COLORS
+  const theme = colorSet[variant] || colorSet.blue
 
   return (
     <div
@@ -181,7 +311,9 @@ export function MetricCard({
       style={{
         background: theme.bgGradient,
         border: `1.5px solid ${highlight ? 'var(--ocean, #3F6593)' : theme.borderColor}`,
-        boxShadow: '0 2px 10px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.02)',
+        boxShadow: isDark
+          ? '0 4px 16px rgba(0, 0, 0, 0.35)'
+          : '0 2px 10px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.02)',
         borderRadius: '18px',
         padding: '20px',
         cursor: onClick ? 'pointer' : 'default',
@@ -193,7 +325,7 @@ export function MetricCard({
         overflow: 'hidden',
         transition: 'transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease',
       }}
-      className="metric-kpi-card"
+      className={`metric-kpi-card metric-kpi-card-${variant}`}
     >
       {/* Subtle top ambient glow */}
       <div
@@ -204,7 +336,7 @@ export function MetricCard({
           width: '100px',
           height: '100px',
           borderRadius: '50%',
-          background: 'rgba(255, 255, 255, 0.4)',
+          background: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.4)',
           filter: 'blur(20px)',
           pointerEvents: 'none',
         }}
@@ -229,6 +361,7 @@ export function MetricCard({
             <Icon style={{ width: '20px', height: '20px' }} />
           </div>
           <span
+            className="metric-card-title"
             style={{
               fontSize: '0.78rem',
               fontWeight: 700,
@@ -268,8 +401,20 @@ export function MetricCard({
                 fontWeight: 700,
                 padding: '2px 8px',
                 borderRadius: '99px',
-                background: isPositive ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
-                color: isPositive ? '#065F46' : '#991B1B',
+                background: isPositive
+                  ? isDark
+                    ? 'rgba(16, 185, 129, 0.25)'
+                    : 'rgba(16, 185, 129, 0.15)'
+                  : isDark
+                    ? 'rgba(239, 68, 68, 0.25)'
+                    : 'rgba(239, 68, 68, 0.15)',
+                color: isPositive
+                  ? isDark
+                    ? '#6EE7B7'
+                    : '#065F46'
+                  : isDark
+                    ? '#FCA5A5'
+                    : '#991B1B',
                 whiteSpace: 'nowrap',
               }}
             >
@@ -283,6 +428,7 @@ export function MetricCard({
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: '12px' }}>
         <div style={{ minWidth: 0, flex: 1 }}>
           <div
+            className="metric-card-value"
             style={{
               fontSize: '1.85rem',
               fontWeight: 800,
@@ -296,6 +442,7 @@ export function MetricCard({
           </div>
           {subtext && (
             <div
+              className="metric-card-subtext"
               style={{
                 fontSize: '0.78rem',
                 color: theme.subtextColor,
@@ -547,11 +694,11 @@ export function DashboardHeader({
     <div
       className="dashboard-header-container"
       style={{
-        background: 'linear-gradient(135deg, #FFFFFF 0%, #F8FAFC 100%)',
+        background: 'var(--surface, #FFFFFF)',
         borderRadius: '20px',
-        border: '1.5px solid #E2E8F0',
+        border: '1.5px solid var(--border-soft, #E2E8F0)',
         padding: '24px 28px',
-        boxShadow: '0 4px 16px rgba(15, 23, 42, 0.04)',
+        boxShadow: 'var(--card-shadow, 0 4px 16px rgba(15, 23, 42, 0.04))',
         display: 'flex',
         justifyContent: 'space-between',
         alignItems: 'center',
@@ -592,7 +739,7 @@ export function DashboardHeader({
         <h2 style={{ margin: '4px 0 2px 0', fontSize: '1.65rem', fontWeight: 800, color: 'var(--heading-text, #0F172A)', letterSpacing: '-0.025em' }}>
           {isAr ? `مرحباً، ${welcomeName}` : `Welcome, ${welcomeName}`}
         </h2>
-        <p style={{ margin: 0, fontSize: '0.86rem', color: '#64748B', lineHeight: 1.4 }}>
+        <p style={{ margin: 0, fontSize: '0.86rem', color: 'var(--muted-text, #64748B)', lineHeight: 1.4 }}>
           {description}
         </p>
       </div>
@@ -603,10 +750,10 @@ export function DashboardHeader({
           className="date-range-segmented-box"
           style={{
             display: 'inline-flex',
-            background: '#F1F5F9',
+            background: 'var(--input-bg, #F1F5F9)',
             padding: '3px',
             borderRadius: '12px',
-            border: '1px solid #E2E8F0',
+            border: '1px solid var(--border-soft, #E2E8F0)',
           }}
         >
           {dateOptions.map((opt) => {
@@ -624,8 +771,8 @@ export function DashboardHeader({
                   fontWeight: 700,
                   border: 'none',
                   cursor: 'pointer',
-                  background: active ? '#FFFFFF' : 'transparent',
-                  color: active ? '#0F172A' : '#64748B',
+                  background: active ? 'var(--surface, #FFFFFF)' : 'transparent',
+                  color: active ? 'var(--heading-text, #0F172A)' : 'var(--muted-text, #64748B)',
                   boxShadow: active ? '0 1px 3px rgba(15, 23, 42, 0.08)' : 'none',
                   transition: 'all 0.15s ease',
                 }}
@@ -704,11 +851,11 @@ export function ActionCenter({
     <div
       className="dashboard-card-section"
       style={{
-        background: '#FFFFFF',
+        background: 'var(--surface, #FFFFFF)',
         borderRadius: '20px',
-        border: '1.5px solid #E2E8F0',
+        border: '1.5px solid var(--border-soft, #E2E8F0)',
         padding: '24px',
-        boxShadow: '0 2px 12px rgba(15, 23, 42, 0.03)',
+        boxShadow: 'var(--card-shadow, 0 2px 12px rgba(15, 23, 42, 0.03))',
       }}
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px', flexWrap: 'wrap', gap: '10px' }}>
@@ -728,7 +875,7 @@ export function ActionCenter({
               {displayTitle}
             </h3>
           </div>
-          <p style={{ margin: '3px 0 0 0', fontSize: '0.8rem', color: '#64748B' }}>
+          <p style={{ margin: '3px 0 0 0', fontSize: '0.8rem', color: 'var(--muted-text, #64748B)' }}>
             {displaySubtitle}
           </p>
         </div>
@@ -879,11 +1026,11 @@ export function RecentActivityFeed({
     <div
       className="dashboard-card-section"
       style={{
-        background: '#FFFFFF',
+        background: 'var(--surface, #FFFFFF)',
         borderRadius: '20px',
-        border: '1.5px solid #E2E8F0',
+        border: '1.5px solid var(--border-soft, #E2E8F0)',
         padding: '24px',
-        boxShadow: '0 2px 12px rgba(15, 23, 42, 0.03)',
+        boxShadow: 'var(--card-shadow, 0 2px 12px rgba(15, 23, 42, 0.03))',
       }}
     >
       <div style={{ marginBottom: '18px' }}>
@@ -893,7 +1040,7 @@ export function RecentActivityFeed({
             {displayTitle}
           </h3>
         </div>
-        <p style={{ margin: '3px 0 0 0', fontSize: '0.8rem', color: '#64748B' }}>
+        <p style={{ margin: '3px 0 0 0', fontSize: '0.8rem', color: 'var(--muted-text, #64748B)' }}>
           {displaySubtitle}
         </p>
       </div>
@@ -1018,9 +1165,9 @@ export function DonutGaugeCard({
     <div
       className="dashboard-card-section"
       style={{
-        background: '#FFFFFF',
-        border: '1.5px solid #E2E8F0',
-        boxShadow: '0 2px 10px rgba(15, 23, 42, 0.03)',
+        background: 'var(--surface, #FFFFFF)',
+        border: '1.5px solid var(--border-soft, #E2E8F0)',
+        boxShadow: 'var(--card-shadow, 0 2px 10px rgba(15, 23, 42, 0.03))',
         borderRadius: '20px',
         padding: '20px',
         display: 'flex',
@@ -1031,7 +1178,7 @@ export function DonutGaugeCard({
     >
       <div>
         <h4 style={{ margin: 0, fontSize: '0.98rem', fontWeight: 800, color: 'var(--heading-text, #0F172A)' }}>{title}</h4>
-        {subtitle && <p style={{ margin: '2px 0 0 0', fontSize: '0.78rem', color: '#64748B' }}>{subtitle}</p>}
+        {subtitle && <p style={{ margin: '2px 0 0 0', fontSize: '0.78rem', color: 'var(--muted-text, #64748B)' }}>{subtitle}</p>}
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '16px', flexWrap: 'wrap', padding: '4px 0' }}>
@@ -1152,9 +1299,9 @@ export function AreaTrendChartCard({
       role={onClick ? 'button' : undefined}
       tabIndex={onClick ? 0 : undefined}
       style={{
-        background: '#FFFFFF',
-        border: '1.5px solid #E2E8F0',
-        boxShadow: '0 2px 10px rgba(15, 23, 42, 0.03)',
+        background: 'var(--surface, #FFFFFF)',
+        border: '1.5px solid var(--border-soft, #E2E8F0)',
+        boxShadow: 'var(--card-shadow, 0 2px 10px rgba(15, 23, 42, 0.03))',
         borderRadius: '20px',
         padding: '24px',
         cursor: onClick ? 'pointer' : 'default',
@@ -1167,7 +1314,7 @@ export function AreaTrendChartCard({
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px' }}>
         <div>
           <h4 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: 'var(--heading-text, #0F172A)' }}>{title}</h4>
-          {subtitle && <p style={{ margin: '3px 0 0 0', fontSize: '0.8rem', color: '#64748B' }}>{subtitle}</p>}
+          {subtitle && <p style={{ margin: '3px 0 0 0', fontSize: '0.8rem', color: 'var(--muted-text, #64748B)' }}>{subtitle}</p>}
         </div>
 
         <div style={{ textAlign: 'right' }}>

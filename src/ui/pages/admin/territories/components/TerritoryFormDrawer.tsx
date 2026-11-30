@@ -6,37 +6,29 @@ import { Drawer } from '@/ui/design-system/components/Drawer'
 import { Button } from '@/ui/design-system/components/Button'
 import { FieldError } from '@/ui/design-system/components/FieldError'
 import { useT } from '@/lib/i18n'
-import { ALL_MOCK_REPS } from '@/ui/design-system/components/RecordFormDrawer'
-import {
-  type TerritoryRecord,
-  addTerritory,
-  updateTerritory,
-  territoriesStore,
-} from '../mock-data'
+import { crmService, type TerritoryItem } from '@/lib/crm/crm-service'
 
 export interface TerritoryFormDrawerProps {
-  territory: TerritoryRecord | null
+  territory: TerritoryItem | null
   isOpen: boolean
   onClose: () => void
-  onSave: (message: string) => void
-  currentUserName?: string
+  onSaved: () => void
 }
 
 export function TerritoryFormDrawer({
   territory,
   isOpen,
   onClose,
-  onSave,
-  currentUserName = 'Admin',
+  onSaved,
 }: TerritoryFormDrawerProps) {
   const { lang } = useT()
   const isEdit = Boolean(territory)
 
   const [name, setName] = useState('')
   const [nameAr, setNameAr] = useState('')
-  const [leadRep, setLeadRep] = useState(ALL_MOCK_REPS[0].name)
-  const [accountsCount, setAccountsCount] = useState<string>('40')
+  const [region, setRegion] = useState('')
   const [targetAmount, setTargetAmount] = useState<string>('100000')
+  const [isSubmitting, setIsSubmitting] = useState(false)
 
   const [nameError, setNameError] = useState<string | null>(null)
   const [targetError, setTargetError] = useState<string | null>(null)
@@ -46,16 +38,12 @@ export function TerritoryFormDrawer({
     if (territory) {
       setName(territory.name)
       setNameAr(territory.name_ar || '')
-      setLeadRep(territory.leadRep)
-      setAccountsCount(String(territory.accountsCount || 0))
-      // Extract numeric digits from target string (e.g. "EGP 120,000" -> "120000")
-      const parsed = territory.target.replace(/[^\d]/g, '')
-      setTargetAmount(parsed || '100000')
+      setRegion(territory.region || '')
+      setTargetAmount(String(territory.target || '100000'))
     } else {
       setName('')
       setNameAr('')
-      setLeadRep(ALL_MOCK_REPS[0].name)
-      setAccountsCount('40')
+      setRegion('')
       setTargetAmount('100000')
     }
     setNameError(null)
@@ -65,7 +53,7 @@ export function TerritoryFormDrawer({
 
   if (!isOpen) return null
 
-  const handleSave = () => {
+  const handleSave = async () => {
     setNameError(null)
     setTargetError(null)
     setGenericError(null)
@@ -76,141 +64,131 @@ export function TerritoryFormDrawer({
       return
     }
 
-    // Check duplicate name on create
-    if (!isEdit) {
-      const existing = territoriesStore.get().some(
-        (t) => t.name.toLowerCase() === cleanName.toLowerCase()
-      )
-      if (existing) {
-        setNameError(lang === 'ar' ? 'هذه المنطقة مسجلة بالفعل' : 'A territory with this name already exists')
-        return
+    const numTarget = Number(targetAmount.replace(/,/g, ''))
+    if (isNaN(numTarget) || numTarget < 0) {
+      setTargetError(lang === 'ar' ? 'الهدف المالي غير صحيح' : 'Target amount must be a positive number')
+      return
+    }
+
+    setIsSubmitting(true)
+    try {
+      if (isEdit && territory) {
+        await crmService.updateTerritory(territory.id, {
+          name: cleanName,
+          name_ar: nameAr.trim() || undefined,
+          region: region.trim() || undefined,
+          target: numTarget,
+        })
+      } else {
+        await crmService.createTerritory({
+          name: cleanName,
+          name_ar: nameAr.trim() || undefined,
+          region: region.trim() || undefined,
+          target: numTarget,
+        })
       }
+      onClose()
+      onSaved()
+    } catch (err: any) {
+      setGenericError(err?.message || (lang === 'ar' ? 'فشل حفظ المنطقة' : 'Failed to save territory'))
+    } finally {
+      setIsSubmitting(false)
     }
-
-    const targetNum = Number(targetAmount)
-    if (isNaN(targetNum) || targetNum <= 0) {
-      setTargetError(lang === 'ar' ? 'المبلغ المستهدف يجب أن يكون أكبر من صفر' : 'Target amount must be a number > 0')
-      return
-    }
-
-    const accountsNum = parseInt(accountsCount, 10)
-    if (isNaN(accountsNum) || accountsNum < 0) {
-      setGenericError(lang === 'ar' ? 'عدد الحسابات يجب أن يكون رقماً صحيحاً' : 'Accounts count must be 0 or greater')
-      return
-    }
-
-    const formattedTargetEn = `EGP ${targetNum.toLocaleString()}`
-    const formattedTargetAr = `${targetNum.toLocaleString()} ج.م`
-
-    const payload: TerritoryRecord = {
-      name: cleanName,
-      name_ar: nameAr.trim() || undefined,
-      leadRep,
-      accountsCount: accountsNum,
-      target: formattedTargetEn,
-      target_ar: formattedTargetAr,
-    }
-
-    if (isEdit && territory) {
-      updateTerritory(territory.name, payload, currentUserName)
-      onSave(
-        lang === 'ar'
-          ? `تم تحديث منطقة ${payload.name_ar || payload.name} بنجاح`
-          : `Territory ${payload.name} updated successfully`
-      )
-    } else {
-      addTerritory(payload, currentUserName)
-      onSave(
-        lang === 'ar'
-          ? `تمت إضافة منطقة ${payload.name_ar || payload.name} بنجاح`
-          : `Territory ${payload.name} created successfully`
-      )
-    }
-
-    onClose()
   }
 
   const title = isEdit
     ? (lang === 'ar' ? 'تعديل المنطقة' : 'Edit Territory')
     : (lang === 'ar' ? 'إضافة منطقة جديدة' : 'Add New Territory')
 
-  const kicker = lang === 'ar' ? 'التغطية الجغرافية' : 'GEOGRAPHIC COVERAGE'
+  const kicker = lang === 'ar' ? 'إدارة المناطق وتعيينات المبيعات' : 'Territory & Sales Assignments'
 
   return (
     <Drawer title={title} kicker={kicker} onClose={onClose}>
-      {genericError && (
-        <div style={{ margin: '0 24px 16px', padding: '10px 14px', borderRadius: '8px', background: 'rgba(239, 68, 68, 0.1)', color: 'var(--rose-text)', fontSize: '13px' }}>
-          {genericError}
-        </div>
-      )}
+      <div style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+        {genericError && (
+          <div style={{ padding: '12px 16px', background: 'rgba(239, 68, 68, 0.1)', color: '#ef4444', borderRadius: '8px', fontSize: '13px' }}>
+            {genericError}
+          </div>
+        )}
 
-      <div className="form-grid">
-        <label>
-          {lang === 'ar' ? 'اسم المنطقة (بالإنجليزية) *' : 'Territory Name (English) *'}
+        {/* Territory Name (EN) */}
+        <div>
+          <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>
+            {lang === 'ar' ? 'اسم المنطقة (بالإنجليزية) *' : 'Territory Name (EN) *'}
+          </label>
           <input
+            type="text"
+            className="input"
             value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="e.g. North Coast region"
-            disabled={isEdit} // Primary key in mock store
+            onChange={(e) => {
+              setName(e.target.value)
+              setNameError(null)
+            }}
+            placeholder={lang === 'ar' ? 'مثال: North region أو Alexandria' : 'e.g. North region or Alexandria'}
           />
           {nameError && <FieldError message={nameError} />}
-        </label>
+        </div>
 
-        <label>
-          {lang === 'ar' ? 'اسم المنطقة (بالعربية)' : 'Territory Name (Arabic)'}
+        {/* Territory Name (AR) */}
+        <div>
+          <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>
+            {lang === 'ar' ? 'اسم المنطقة (بالعربية)' : 'Territory Name (AR)'}
+          </label>
           <input
+            type="text"
+            className="input"
             value={nameAr}
             onChange={(e) => setNameAr(e.target.value)}
-            placeholder="مثال: منطقة الساحل الشمالي"
+            placeholder={lang === 'ar' ? 'مثال: المنطقة الشمالية أو الإسكندرية' : 'e.g. المنطقة الشمالية'}
+            dir="rtl"
           />
-        </label>
+        </div>
 
-        <label>
-          {lang === 'ar' ? 'المندوب المسؤول (Lead Representative) *' : 'Lead Representative *'}
-          <select value={leadRep} onChange={(e) => setLeadRep(e.target.value)}>
-            {ALL_MOCK_REPS.map((rep) => (
-              <option key={rep.id} value={rep.name}>
-                {rep.name} ({rep.region})
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label>
-          {lang === 'ar' ? 'عدد الحسابات المخصصة' : 'Assigned Accounts Count'}
+        {/* Region / Governorate */}
+        <div>
+          <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>
+            {lang === 'ar' ? 'المحافظة / الإقليم التابع' : 'Governorate / Region'}
+          </label>
           <input
-            type="number"
-            min="0"
-            step="1"
-            value={accountsCount}
-            onChange={(e) => setAccountsCount(e.target.value)}
+            type="text"
+            className="input"
+            value={region}
+            onChange={(e) => setRegion(e.target.value)}
+            placeholder={lang === 'ar' ? 'مثال: الدلتا، القاهرة، الإسكندرية' : 'e.g. Delta, Cairo, Alexandria'}
           />
-        </label>
+        </div>
 
-        <label className="full">
-          {lang === 'ar' ? 'المستهدف الشهري (جنيه مصري) *' : 'Monthly Sales Target (EGP) *'}
+        {/* Target Amount */}
+        <div>
+          <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>
+            {lang === 'ar' ? 'المستهدف الشهري (جنيه مصري) *' : 'Monthly Sales Target (EGP) *'}
+          </label>
           <input
-            type="number"
-            min="1000"
-            step="1000"
+            type="text"
+            className="input"
             value={targetAmount}
-            onChange={(e) => setTargetAmount(e.target.value)}
+            onChange={(e) => {
+              setTargetAmount(e.target.value)
+              setTargetError(null)
+            }}
             placeholder="100000"
           />
           {targetError && <FieldError message={targetError} />}
-        </label>
-      </div>
+        </div>
 
-      <div className="sheet-actions">
-        <Button variant="secondary" onClick={onClose}>
-          {lang === 'ar' ? 'إلغاء' : 'Cancel'}
-        </Button>
-        <Button variant="primary" onClick={handleSave}>
-          <Check data-icon="inline-start" />
-          {isEdit
-            ? (lang === 'ar' ? 'حفظ التعديلات' : 'Save Changes')
-            : (lang === 'ar' ? 'إضافة المنطقة' : 'Add Territory')}
-        </Button>
+        {/* Action Buttons */}
+        <div style={{ display: 'flex', gap: '12px', marginTop: '16px', justifyContent: 'flex-end' }}>
+          <Button variant="secondary" onClick={onClose} disabled={isSubmitting}>
+            <X size={14} style={{ marginInlineEnd: '4px' }} />
+            {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+          </Button>
+          <Button variant="primary" onClick={handleSave} disabled={isSubmitting}>
+            <Check size={14} style={{ marginInlineEnd: '4px' }} />
+            {isSubmitting
+              ? (lang === 'ar' ? 'جاري الحفظ...' : 'Saving...')
+              : (lang === 'ar' ? 'حفظ المنطقة' : 'Save Territory')}
+          </Button>
+        </div>
       </div>
     </Drawer>
   )

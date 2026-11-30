@@ -4,28 +4,53 @@ import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
 import { Button } from '@/ui/design-system/components/Button'
 import { formatCurrency, formatDate } from '@/lib/format'
-import { localizedName, useT } from '@/lib/i18n'
-import { salesOrdersStore } from '@/data/mock/sales-orders'
-import { customersStore } from '@/data/mock/customers'
-import { useStore } from '@/data/mock/store'
+import { useT } from '@/lib/i18n'
+import type { SellInOrder } from '@/lib/sell-in/sell-in-service'
 
 export function SellInTable({
+  orders = [],
+  loading = false,
+  error,
+  onRetry,
   onSelect,
   onCreate,
 }: {
+  orders?: SellInOrder[]
+  loading?: boolean
+  error?: string | null
+  onRetry?: () => void
   onSelect: (orderId: string) => void
   onCreate: () => void
 }) {
   const { t, lang } = useT()
-  const orders = useStore(salesOrdersStore)
-  const customers = useStore(customersStore)
   const [searchQuery, setSearchQuery] = useState('')
+
+  if (loading) {
+    return (
+      <div style={{ textAlign: 'center', padding: '48px 0', color: 'var(--muted-text)' }}>
+        <p>Loading sales orders...</p>
+      </div>
+    )
+  }
+
+  if (error) {
+    return (
+      <div style={{ textAlign: 'center', padding: '48px 0', color: 'var(--rose-text)' }}>
+        <p>{error}</p>
+        {onRetry && (
+          <Button variant="secondary" onClick={onRetry} style={{ marginTop: '12px' }}>
+            {t('common.retry') || 'Retry'}
+          </Button>
+        )}
+      </div>
+    )
+  }
 
   const filteredOrders = searchQuery.trim()
     ? orders.filter(
         (order) =>
-          order.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          order.customerName.toLowerCase().includes(searchQuery.toLowerCase()),
+          order.order_code.toLowerCase().includes(searchQuery.toLowerCase()) ||
+          (order.distributor_name && order.distributor_name.toLowerCase().includes(searchQuery.toLowerCase())),
       )
     : orders
 
@@ -63,9 +88,8 @@ export function SellInTable({
       />
       <div className="collection-list">
         {filteredOrders.map((order) => {
-          const customer = customers.find((c) => c.id === order.customerId)
-          const customerName = customer ? localizedName(customer, lang) : order.customerName
-          const units = order.items.reduce((sum, item) => sum + item.quantity, 0)
+          const distributorName = (lang === 'ar' && order.distributor_name_ar) ? order.distributor_name_ar : (order.distributor_name || 'Distributor')
+          const units = order.lines.reduce((sum, item) => sum + Number(item.ordered_package_quantity), 0)
 
           return (
             <button
@@ -76,10 +100,11 @@ export function SellInTable({
             >
               <div>
                 <strong>
-                  {order.id} · {customerName}
+                  {order.order_code} · {distributorName}
                 </strong>
                 <span>
-                  {units} {t('salesOrders.units')} · {formatDate(order.createdAt, lang)}
+                  {units} {t('salesOrders.units')} · {formatDate(order.order_date, lang)}
+                  {order.rep_name ? ` · Rep: ${order.rep_name}` : ''}
                 </span>
               </div>
 
@@ -89,16 +114,18 @@ export function SellInTable({
                   marginInlineEnd: '16px',
                 }}
               >
-                {formatCurrency(order.total, 'EGP', lang)}
+                {formatCurrency(Number(order.total_amount), 'EGP', lang)}
               </b>
 
-              <StatusPill status={order.status} />
+              <StatusPill status={order.status.charAt(0).toUpperCase() + order.status.slice(1).replace('_', ' ')} />
               <ChevronRight />
             </button>
           )
         })}
         {filteredOrders.length === 0 && (
-          <EmptyState message={t('salesOrders.emptyOrders')} />
+          <div style={{ textAlign: 'center', padding: '24px', color: 'var(--muted-text)' }}>
+            No matching sales orders found.
+          </div>
         )}
       </div>
     </div>

@@ -276,11 +276,29 @@ export function Sidebar({
           onClick={onOpenLogout}
           title={t('nav.logout')}
           aria-label={t('nav.logout')}
+          style={{
+            width: '100%',
+            height: '48px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '12px',
+            padding: '0 16px',
+            borderRadius: '99px',
+            border: '1px solid rgba(239, 68, 68, 0.3)',
+            background: 'rgba(239, 68, 68, 0.1)',
+            color: '#ef4444',
+            cursor: 'pointer',
+            fontWeight: 600,
+            fontSize: '13.5px',
+            transition: 'all 0.18s ease',
+            whiteSpace: 'nowrap',
+            justifyContent: collapsed ? 'center' : 'flex-start',
+          }}
         >
-          <div className="sidebar-item-icon">
-            <Power />
+          <div className="sidebar-item-icon" style={{ color: '#ef4444', display: 'grid', placeItems: 'center' }}>
+            <Power size={18} color="#ef4444" style={{ color: '#ef4444', stroke: '#ef4444' }} />
           </div>
-          {!collapsed && <span>{t('nav.logout')}</span>}
+          {!collapsed && <span style={{ color: '#ef4444', fontWeight: 600 }}>{t('nav.logout')}</span>}
         </button>
       </div>
     </aside>

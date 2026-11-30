@@ -3,6 +3,7 @@ import { X, Check, Trash2, Search, Lock, UserCheck, AlertCircle } from 'lucide-r
 import { Button } from '@/ui/design-system/components/Button'
 import { ALL_MOCK_REPS } from '@/ui/design-system/components/RecordFormDrawer'
 import { updateCustomer, deleteCustomer, type Customer } from '@/data/mock/customers'
+import { crmService } from '@/lib/crm/crm-service'
 import { useT } from '@/lib/i18n'
 import { CLIENT_REGION_AR } from '../mock-data'
 import { EGYPT_REGIONS } from '@/data/regions'
@@ -128,7 +129,7 @@ function EditCustomerDrawerInner({
     return Object.keys(nextErrors).length === 0
   }
 
-  const handleSave = () => {
+  const handleSave = async () => {
     if (!validate()) return
 
     const previous = { ...customer }
@@ -153,22 +154,64 @@ function EditCustomerDrawerInner({
       meta: `${specialty} · ${region} · ${classification}`,
     }
 
+    const isHco = customer.clientCategory === 'hco' || customer.type === 'pharmacy'
+
     if (customer.id) {
       updateCustomer(customer.id, updated)
+      try {
+        if (isHco) {
+          await crmService.updateHco(customer.id, {
+            name: name.trim(),
+            name_ar: nameAr.trim() || undefined,
+            hco_type: hcoType,
+            classification,
+            region,
+            phone: phone.trim() || undefined,
+            address: address.trim() || undefined,
+            notes: notes.trim() || undefined,
+            is_active: statusVal !== 'Inactive',
+          })
+        } else {
+          await crmService.updateHcp(customer.id, {
+            full_name: name.trim(),
+            full_name_ar: nameAr.trim() || undefined,
+            classification,
+            region,
+            phone: phone.trim() || undefined,
+            address: address.trim() || undefined,
+            relationship_status: relationshipStatus as any,
+            notes: notes.trim() || undefined,
+            is_active: statusVal !== 'Inactive',
+          })
+        }
+      } catch (err) {
+        console.warn('Backend update sync error:', err)
+      }
     }
 
     onSave?.(updated, previous)
     onClose()
   }
 
-  const handleDelete = () => {
+  const handleDelete = async () => {
     if (!customer.id) return
     const confirmed = window.confirm(
       t('clients.edit.confirmDelete', { name: customer.name })
     )
     if (!confirmed) return
 
+    const isHco = customer.clientCategory === 'hco' || customer.type === 'pharmacy'
     deleteCustomer(customer.id)
+    try {
+      if (isHco) {
+        await crmService.archiveHco(customer.id)
+      } else {
+        await crmService.archiveHcp(customer.id)
+      }
+    } catch (err) {
+      console.warn('Backend archive sync error:', err)
+    }
+
     onDelete?.(customer)
     onClose()
   }

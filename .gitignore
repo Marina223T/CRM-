@@ -17,6 +17,9 @@ build/
 # TypeScript cache
 *.tsbuildinfo
 
+# IDE
+.vscode/
+
 # Operating system
 .DS_Store
 Thumbs.db

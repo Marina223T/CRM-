@@ -1,518 +1,429 @@
 'use client'
 
-import { useState, useMemo } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import {
-  Target,
+  Target as TargetIcon,
   Plus,
   Search,
-  X,
-  Filter,
   TrendingUp,
   Award,
-  Calendar,
-  Users,
   CheckCircle2,
+  RefreshCw,
+  AlertCircle,
+  Users,
+  Banknote,
 } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
-import { EmptyState } from '@/ui/design-system/components/EmptyState'
-import { Toast } from '@/ui/design-system/components/Toast'
 import { useT } from '@/lib/i18n'
-import { formatCurrency } from '@/lib/format'
-import { useStore } from '@/data/mock/store'
-import {
-  targetsStore,
-  createTarget,
-  updateTarget,
-  deleteTarget,
-  calculateTargetProgress,
-  type SalesTarget,
-  type TargetPeriod,
-} from '@/data/mock/targets'
-import { invoicesStore } from '@/data/mock/invoices'
-import { salesOrdersStore } from '@/data/mock/sales-orders'
-import { usersStore } from '@/data/mock/users'
-import { filterTargetsByScope } from '@/data/mock/dataScope'
-import type { UserRole } from '@/lib/auth/types'
+import { targetsApi } from '@/lib/targets/targets-service'
+import type {
+  Target,
+  TargetType,
+  TargetSummary,
+  PeriodType,
+  ScopeType,
+} from '@/lib/targets/targets-service'
 import { TargetCard } from './components/TargetCard'
 import { TargetFormModal } from './components/TargetFormModal'
-import { TargetDeleteModal } from './components/TargetDeleteModal'
+import { TargetArchiveModal } from './components/TargetArchiveModal'
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+function formatNumber(value: string | null | undefined): string {
+  if (!value) return '0'
+  const n = parseFloat(value)
+  if (isNaN(n)) return '0'
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(0)}K`
+  return n.toFixed(0)
+}
+
+function formatEGP(value: string | null | undefined): string {
+  if (!value) return 'EGP 0'
+  const n = parseFloat(value)
+  if (isNaN(n)) return 'EGP 0'
+  if (n >= 1_000_000) return `EGP ${(n / 1_000_000).toFixed(2)}M`
+  if (n >= 1_000) return `EGP ${(n / 1_000).toFixed(0)}K`
+  return `EGP ${n.toFixed(0)}`
+}
+
+// ─── KPI Strip ───────────────────────────────────────────────────────────────
+
+interface KpiCardProps {
+  icon: React.ReactNode
+  label: string
+  value: string
+  sub?: string
+  color?: string
+}
+
+function KpiCard({ icon, label, value, sub, color = 'var(--sky, #0284c7)' }: KpiCardProps) {
+  return (
+    <div
+      style={{
+        padding: '18px 20px',
+        borderRadius: '16px',
+        background: 'var(--card-bg, #ffffff)',
+        border: '1px solid var(--border-card, #e2e8f0)',
+        boxShadow: '0 2px 10px rgba(0,0,0,0.04)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '8px',
+        flex: 1,
+        minWidth: '160px',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color }}>
+        {icon}
+        <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)' }}>{label}</span>
+      </div>
+      <div style={{ fontSize: '24px', fontWeight: 800, color: 'var(--heading-text)' }}>{value}</div>
+      {sub && <div style={{ fontSize: '11px', color: 'var(--muted-text)' }}>{sub}</div>}
+    </div>
+  )
+}
+
+// ─── Main Page ────────────────────────────────────────────────────────────────
 
 export interface TargetsPageProps {
-  role?: UserRole | string
+  role?: string
   currentUserName?: string
   currentUserId?: string
   businessUnit?: string
-  onAction?: (msg: string) => void
+  onAction?: (message: string) => void
 }
 
-export default function TargetsPage({
-  role = 'admin',
-  currentUserName = 'Alex Morgan',
-  currentUserId,
-  businessUnit,
-  onAction,
-}: TargetsPageProps) {
-  const { t, lang } = useT()
+export default function TargetsPage({ role = 'admin' }: TargetsPageProps) {
+  const { lang } = useT()
+  const isAdmin = role === 'admin'
 
-  // Reactive Stores: Targets, Invoices, Sales Orders, Users
-  const targets = useStore(targetsStore)
-  const invoices = useStore(invoicesStore)
-  const salesOrders = useStore(salesOrdersStore)
-  const users = useStore(usersStore)
+  // ── State
+  const [targets, setTargets] = useState<Target[]>([])
+  const [summary, setSummary] = useState<TargetSummary | null>(null)
+  const [total, setTotal] = useState(0)
+  const [page, setPage] = useState(1)
+  const pageSize = 24
 
-  // Modals State
-  const [isFormOpen, setIsFormOpen] = useState(false)
-  const [editingTarget, setEditingTarget] = useState<SalesTarget | null>(null)
-  const [deletingTarget, setDeletingTarget] = useState<SalesTarget | null>(null)
-  const [toastMessage, setToastMessage] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [summaryLoading, setSummaryLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
 
-  // Filters State
-  const [searchQuery, setSearchQuery] = useState('')
-  const [selectedPeriod, setSelectedPeriod] = useState<string>('All Periods')
-  const [selectedRep, setSelectedRep] = useState<string>(
-    role === 'rep' ? currentUserName : 'All Representatives',
-  )
+  const [search, setSearch] = useState('')
+  const [filterType, setFilterType] = useState<TargetType | ''>('')
+  const [filterPeriod, setFilterPeriod] = useState<PeriodType | ''>('')
+  const [filterScope, setFilterScope] = useState<ScopeType | ''>('')
 
-  const showToast = (msg: string) => {
-    setToastMessage(msg)
-    onAction?.(msg)
-    window.setTimeout(() => setToastMessage(null), 3500)
-  }
+  const [showForm, setShowForm] = useState(false)
+  const [editTarget, setEditTarget] = useState<Target | null>(null)
+  const [archiveTarget, setArchiveTarget] = useState<Target | null>(null)
+  const [showArchive, setShowArchive] = useState(false)
 
-  // Get list of reps for filter dropdown
-  const availableReps = useMemo(() => {
-    const list = users.filter((u) => u.roleType === 'rep' || u.role.toLowerCase().includes('representative'))
-    return list.map((r) => r.name)
-  }, [users])
-
-  // Role scoping: Reps see own targets; FLM/BUM see team/BU targets; Admin sees all; Marketing sees none
-  const roleScopedTargets = useMemo(() => {
-    return filterTargetsByScope(targets, { id: currentUserId, name: currentUserName, role, businessUnit })
-  }, [targets, role, currentUserId, currentUserName, businessUnit])
-
-  // Filtered targets
-  const filteredTargets = useMemo(() => {
-    return roleScopedTargets.filter((tgt) => {
-      // 1. Search Query
-      if (searchQuery) {
-        const q = searchQuery.toLowerCase()
-        const matchName = tgt.name.toLowerCase().includes(q) || (tgt.name_ar && tgt.name_ar.toLowerCase().includes(q))
-        const matchRep = tgt.repName.toLowerCase().includes(q) || (tgt.repName_ar && tgt.repName_ar.toLowerCase().includes(q))
-        if (!matchName && !matchRep) return false
-      }
-
-      // 2. Period Filter
-      if (selectedPeriod !== 'All Periods') {
-        if (tgt.period !== selectedPeriod) return false
-      }
-
-      // 3. Representative Filter (for Admins)
-      if (role !== 'rep' && selectedRep !== 'All Representatives') {
-        if (tgt.repName.toLowerCase() !== selectedRep.toLowerCase()) return false
-      }
-
-      return true
-    })
-  }, [roleScopedTargets, searchQuery, selectedPeriod, selectedRep, role])
-
-  // Overall KPI Progress across all scoped targets
-  const overallKpis = useMemo(() => {
-    let totalTargetGoal = 0
-    let totalAchieved = 0
-
-    roleScopedTargets.forEach((tgt) => {
-      totalTargetGoal += tgt.targetValue
-      const prog = calculateTargetProgress(tgt, invoices, salesOrders)
-      totalAchieved += prog.achievedAmount
-    })
-
-    const overallPercent = totalTargetGoal > 0 ? Math.round((totalAchieved / totalTargetGoal) * 100) : 0
-    const overallRemaining = Math.max(0, totalTargetGoal - totalAchieved)
-
-    return {
-      totalTargetGoal,
-      totalAchieved,
-      overallPercent,
-      overallRemaining,
-      count: roleScopedTargets.length,
+  // ── Data fetchers
+  const fetchSummary = useCallback(async () => {
+    setSummaryLoading(true)
+    try {
+      const s = await targetsApi.getSummary()
+      setSummary(s)
+    } catch {
+      // non-fatal
+    } finally {
+      setSummaryLoading(false)
     }
-  }, [roleScopedTargets, invoices, salesOrders])
+  }, [])
 
-  const currentActorObj = useMemo(
-    () => ({ id: currentUserId, name: currentUserName, role }),
-    [currentUserId, currentUserName, role]
-  )
-
-  // Handlers for Target Management
-  const handleOpenCreate = () => {
-    setEditingTarget(null)
-    setIsFormOpen(true)
-  }
-
-  const handleOpenEdit = (target: SalesTarget) => {
-    setEditingTarget(target)
-    setIsFormOpen(true)
-  }
-
-  const handleSaveTarget = (data: Omit<SalesTarget, 'id' | 'createdAt'>) => {
-    if (editingTarget) {
-      updateTarget(editingTarget.id, data, currentActorObj)
-      showToast(
-        lang === 'ar'
-          ? `تم تحديث المستهدف "${data.name}" بنجاح`
-          : `Target "${data.name}" updated successfully`,
-      )
-    } else {
-      createTarget(data, currentActorObj)
-      showToast(
-        lang === 'ar'
-          ? `تم إنشاء المستهدف "${data.name}" بنجاح`
-          : `Target "${data.name}" created successfully`,
-      )
+  const fetchTargets = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const res = await targetsApi.listTargets({
+        target_type: filterType || undefined,
+        period_type: filterPeriod || undefined,
+        scope_type: filterScope || undefined,
+        page,
+        page_size: pageSize,
+      })
+      setTargets(res.items)
+      setTotal(res.total)
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoading(false)
     }
+  }, [filterType, filterPeriod, filterScope, page])
+
+  useEffect(() => {
+    fetchSummary()
+    fetchTargets()
+  }, [fetchSummary, fetchTargets])
+
+  // ── Derived: client-side text search
+  const displayed = targets.filter(t => {
+    if (!search.trim()) return true
+    const q = search.toLowerCase()
+    return (
+      t.name.toLowerCase().includes(q) ||
+      (t.name_ar && t.name_ar.toLowerCase().includes(q)) ||
+      (t.scope_name && t.scope_name.toLowerCase().includes(q)) ||
+      (t.product_name && t.product_name.toLowerCase().includes(q))
+    )
+  })
+
+  const handleEdit = (t: Target) => {
+    setEditTarget(t)
+    setShowForm(true)
   }
 
-  const handleDeleteConfirm = (id: string) => {
-    const success = deleteTarget(id, currentActorObj)
-    if (success) {
-      showToast(
-        lang === 'ar'
-          ? 'تم حذف المستهدف بنجاح وتحديث التقارير'
-          : 'Sales target deleted successfully',
-      )
-    }
+  const handleArchiveClick = (t: Target) => {
+    setArchiveTarget(t)
+    setShowArchive(true)
+  }
+
+  const handleSaved = () => {
+    fetchTargets()
+    fetchSummary()
+  }
+
+  const selectStyle: React.CSSProperties = {
+    height: '36px',
+    padding: '0 10px',
+    borderRadius: '8px',
+    border: '1px solid var(--border-input, #cbd5e1)',
+    background: 'var(--card-bg, #ffffff)',
+    color: 'var(--heading-text)',
+    fontSize: '12.5px',
+    cursor: 'pointer',
   }
 
   return (
-    <section className="content" style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-      {/* Page Header */}
-      <div className="page-intro" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '24px', padding: '24px' }}>
+
+      {/* ── Page Header */}
+      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '16px', flexWrap: 'wrap' }}>
         <div>
-          <span className="eyebrow">
-            <Target /> {t('targets.eyebrow')}
-          </span>
-          <h1>{t('targets.title')}</h1>
-          <p className="story">
+          <h1 style={{ fontSize: '22px', fontWeight: 800, color: 'var(--heading-text)', margin: 0 }}>
+            {lang === 'ar' ? '🎯 المستهدفات والأداء' : '🎯 Targets & Performance'}
+          </h1>
+          <p style={{ fontSize: '13px', color: 'var(--muted-text)', margin: '4px 0 0' }}>
             {lang === 'ar'
-              ? 'إدارة حصص ومستهدفات المبيعات لمندوبي الدعاية وتتبع الإيرادات ونسب التحقيق في الوقت الفعلي.'
-              : 'Manage sales quotas for medical representatives and track real-time revenue pacing.'}
+              ? 'الأداء الفعلي محسوب من سجلات PostgreSQL فقط — لا بيانات وهمية'
+              : 'Live achievement calculated from real PostgreSQL records — no mock data'}
           </p>
         </div>
-
-        {/* Action: Create Target */}
-        <div>
-          <Button
-            variant="primary"
-            onClick={handleOpenCreate}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '8px',
-              height: '42px',
-              padding: '0 18px',
-              borderRadius: '14px',
-              fontWeight: 700,
-            }}
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          <button
+            onClick={() => { fetchTargets(); fetchSummary() }}
+            style={{ display: 'flex', alignItems: 'center', gap: '5px', padding: '7px 12px', borderRadius: '8px', border: '1px solid var(--border-soft)', background: 'var(--surface-raised)', cursor: 'pointer', fontSize: '12.5px', color: 'var(--muted-text)' }}
           >
-            <Plus size={17} />
-            <span>{lang === 'ar' ? 'إنشاء مستهدف جديد' : 'Create Target'}</span>
-          </Button>
+            <RefreshCw size={13} />
+          </button>
+          {isAdmin && (
+            <Button
+              variant="primary"
+              onClick={() => { setEditTarget(null); setShowForm(true) }}
+              style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+            >
+              <Plus size={15} />
+              {lang === 'ar' ? 'مستهدف جديد' : 'New Target'}
+            </Button>
+          )}
         </div>
       </div>
 
-      {/* KPI Overview Strip (When targets exist) */}
-      {roleScopedTargets.length > 0 && (
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
-            gap: '14px',
-          }}
-        >
-          {/* KPI 1: Overall Target Value */}
-          <div
-            style={{
-              padding: '18px 20px',
-              borderRadius: '18px',
-              background: 'var(--card-bg, #ffffff)',
-              border: '1px solid var(--border-card, #e2e8f0)',
-              boxShadow: 'var(--card-shadow)',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-              <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)' }}>
-                {lang === 'ar' ? 'إجمالي قيمة المستهدفات' : 'Total Target Goal'}
-              </span>
-              <Target size={17} style={{ color: 'var(--sky, #0284c7)' }} />
-            </div>
-            <strong style={{ fontSize: '22px', fontWeight: 800, color: 'var(--heading-text)', display: 'block' }}>
-              {formatCurrency(overallKpis.totalTargetGoal, 'EGP', lang)}
-            </strong>
-            <span style={{ fontSize: '11px', color: 'var(--muted-text)', marginTop: '4px', display: 'block' }}>
-              {lang === 'ar' ? `${overallKpis.count} مستهدفات نشطة` : `${overallKpis.count} active sales quotas`}
-            </span>
-          </div>
-
-          {/* KPI 2: Total Achieved Revenue */}
-          <div
-            style={{
-              padding: '18px 20px',
-              borderRadius: '18px',
-              background: 'var(--card-bg, #ffffff)',
-              border: '1px solid var(--border-card, #e2e8f0)',
-              boxShadow: 'var(--card-shadow)',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-              <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)' }}>
-                {lang === 'ar' ? 'الإيرادات المحققة فعلياً' : 'Achieved Revenue'}
-              </span>
-              <TrendingUp size={17} style={{ color: 'var(--emerald, #10b981)' }} />
-            </div>
-            <strong style={{ fontSize: '22px', fontWeight: 800, color: 'var(--emerald, #10b981)', display: 'block' }}>
-              {formatCurrency(overallKpis.totalAchieved, 'EGP', lang)}
-            </strong>
-            <span style={{ fontSize: '11px', color: 'var(--muted-text)', marginTop: '4px', display: 'block' }}>
-              {lang === 'ar' ? 'محسوبة تلقائياً من الفواتير وأوامر البيع' : 'Calculated automatically from sales invoices'}
-            </span>
-          </div>
-
-          {/* KPI 3: Attainment Rate */}
-          <div
-            style={{
-              padding: '18px 20px',
-              borderRadius: '18px',
-              background: 'var(--card-bg, #ffffff)',
-              border: '1px solid var(--border-card, #e2e8f0)',
-              boxShadow: 'var(--card-shadow)',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-              <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)' }}>
-                {lang === 'ar' ? 'نسبة الإنجاز الإجمالية' : 'Overall Attainment'}
-              </span>
-              <Award size={17} style={{ color: overallKpis.overallPercent >= 100 ? 'var(--emerald)' : 'var(--sky, #0284c7)' }} />
-            </div>
-            <strong style={{ fontSize: '22px', fontWeight: 800, color: overallKpis.overallPercent >= 100 ? 'var(--emerald, #10b981)' : 'var(--sky, #0284c7)', display: 'block' }}>
-              {overallKpis.overallPercent}%
-            </strong>
-            <span style={{ fontSize: '11px', color: 'var(--muted-text)', marginTop: '4px', display: 'block' }}>
-              {lang === 'ar' ? `المتبقي: ${formatCurrency(overallKpis.overallRemaining, 'EGP', lang)}` : `Remaining: ${formatCurrency(overallKpis.overallRemaining, 'EGP', lang)}`}
-            </span>
-          </div>
-        </div>
-      )}
-
-      {/* Target Management Toolbar / Filters */}
-      {roleScopedTargets.length > 0 && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: '12px',
-          }}
-        >
-          {/* Search Box */}
-          <div style={{ position: 'relative', flex: '1 1 240px', maxWidth: '380px' }}>
-            <Search
-              size={15}
-              style={{
-                position: 'absolute',
-                top: '50%',
-                transform: 'translateY(-50%)',
-                insetInlineStart: '12px',
-                color: 'var(--muted-text)',
-                pointerEvents: 'none',
-              }}
-            />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={lang === 'ar' ? 'البحث باسم المستهدف أو المندوب...' : 'Search by target or representative...'}
-              style={{
-                width: '100%',
-                height: '40px',
-                paddingInlineStart: '36px',
-                paddingInlineEnd: searchQuery ? '36px' : '12px',
-                borderRadius: '12px',
-                border: '1px solid var(--border-input, #cbd5e1)',
-                background: 'var(--card-bg, #ffffff)',
-                color: 'var(--heading-text)',
-                fontSize: '13px',
-              }}
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                style={{
-                  position: 'absolute',
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  insetInlineEnd: '10px',
-                  border: 0,
-                  background: 'transparent',
-                  color: 'var(--muted-text)',
-                  cursor: 'pointer',
-                  padding: '4px',
-                }}
-              >
-                <X size={14} />
-              </button>
-            )}
-          </div>
-
-          {/* Filter Dropdowns: Period & Rep */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            {/* Period Filter */}
-            <select
-              value={selectedPeriod}
-              onChange={(e) => setSelectedPeriod(e.target.value)}
-              style={{
-                height: '40px',
-                padding: '0 12px',
-                borderRadius: '12px',
-                border: '1px solid var(--border-input, #cbd5e1)',
-                background: 'var(--card-bg, #ffffff)',
-                color: 'var(--heading-text)',
-                fontSize: '13px',
-                fontWeight: 600,
-              }}
-            >
-              <option value="All Periods">{lang === 'ar' ? 'كل الفترات' : 'All Periods'}</option>
-              <option value="Monthly">{lang === 'ar' ? 'شهري (Monthly)' : 'Monthly'}</option>
-              <option value="Quarterly">{lang === 'ar' ? 'ربع سنوي (Quarterly)' : 'Quarterly'}</option>
-            </select>
-
-            {/* Rep Filter (Admin only) */}
-            {role !== 'rep' && (
-              <select
-                value={selectedRep}
-                onChange={(e) => setSelectedRep(e.target.value)}
-                style={{
-                  height: '40px',
-                  padding: '0 12px',
-                  borderRadius: '12px',
-                  border: '1px solid var(--border-input, #cbd5e1)',
-                  background: 'var(--card-bg, #ffffff)',
-                  color: 'var(--heading-text)',
-                  fontSize: '13px',
-                  fontWeight: 600,
-                }}
-              >
-                <option value="All Representatives">{lang === 'ar' ? 'كل المندوبين' : 'All Representatives'}</option>
-                {availableReps.map((r) => (
-                  <option key={r} value={r}>
-                    {r}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Target Cards Grid */}
-      {roleScopedTargets.length === 0 ? (
-        /* Empty State: No targets exist in the system */
-        <div
-          style={{
-            padding: '50px 24px',
-            borderRadius: '20px',
-            background: 'var(--card-bg, #ffffff)',
-            border: '1px dashed var(--border-card, #cbd5e1)',
-            textAlign: 'center',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            gap: '14px',
-          }}
-        >
-          <div
-            style={{
-              width: '56px',
-              height: '56px',
-              borderRadius: '16px',
-              background: 'rgba(2, 132, 199, 0.1)',
-              color: 'var(--sky, #0284c7)',
-              display: 'grid',
-              placeItems: 'center',
-            }}
-          >
-            <Target size={28} />
-          </div>
-          <div>
-            <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 800, color: 'var(--heading-text)' }}>
-              {lang === 'ar' ? 'لا توجد مستهدفات مبيعات محددة بعد' : 'No sales targets defined yet'}
-            </h3>
-            <p style={{ margin: '6px 0 0 0', fontSize: '13px', color: 'var(--muted-text)', maxWidth: '440px' }}>
-              {lang === 'ar'
-                ? 'ابدأ بتحديد حصص ومستهدفات المبيعات الشهرية أو الربع سنوية لمندوبي الدعاية لمتابعة معدل الإنجاز والإيرادات في الوقت الفعلي.'
-                : 'Define monthly or quarterly revenue quotas for your sales representatives to track real-time performance.'}
-            </p>
-          </div>
-          <Button variant="primary" onClick={handleOpenCreate} style={{ marginTop: '8px' }}>
-            <Plus data-icon="inline-start" />
-            <span>{lang === 'ar' ? 'إنشاء أول مستهدف' : 'Create First Target'}</span>
-          </Button>
-        </div>
-      ) : filteredTargets.length === 0 ? (
-        /* Empty State: Filters yielded no match */
-        <EmptyState
-          message={
-            lang === 'ar'
-              ? 'لم يتم العثور على أي مستهدفات تطابق معايير البحث والتصفية المحددة.'
-              : 'No sales targets match your selected filter criteria.'
+      {/* ── KPI Strip */}
+      <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap' }}>
+        <KpiCard
+          icon={<TargetIcon size={16} />}
+          label={lang === 'ar' ? 'إجمالي المستهدفات' : 'Total Targets'}
+          value={summaryLoading ? '…' : String(summary?.total_targets ?? 0)}
+          sub={lang === 'ar' ? `${summary?.active_targets ?? 0} نشط` : `${summary?.active_targets ?? 0} active`}
+          color="var(--sky, #0284c7)"
+        />
+        <KpiCard
+          icon={<Banknote size={16} />}
+          label={lang === 'ar' ? 'إجمالي قيمة المستهدفات' : 'Total Target Value'}
+          value={summaryLoading ? '…' : formatEGP(summary?.total_target_value)}
+          color="var(--purple-text, #7c3aed)"
+        />
+        <KpiCard
+          icon={<TrendingUp size={16} />}
+          label={lang === 'ar' ? 'القيمة المتحققة' : 'Total Achieved'}
+          value={summaryLoading ? '…' : formatEGP(summary?.total_achieved_value)}
+          color="var(--emerald, #10b981)"
+        />
+        <KpiCard
+          icon={<Award size={16} />}
+          label={lang === 'ar' ? 'نسبة الإنجاز' : 'Overall Attainment'}
+          value={
+            summaryLoading
+              ? '…'
+              : summary?.overall_attainment_pct
+                ? `${parseFloat(summary.overall_attainment_pct).toFixed(1)}%`
+                : '—'
+          }
+          color={
+            summary?.overall_attainment_pct && parseFloat(summary.overall_attainment_pct) >= 100
+              ? 'var(--emerald, #10b981)'
+              : 'var(--amber, #f59e0b)'
           }
         />
-      ) : (
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))',
-            gap: '18px',
-          }}
-        >
-          {filteredTargets.map((target) => {
-            const progress = calculateTargetProgress(target, invoices, salesOrders)
-            return (
-              <TargetCard
-                key={target.id}
-                target={target}
-                progress={progress}
-                onEdit={handleOpenEdit}
-                onDelete={(t) => setDeletingTarget(t)}
-                canManage={role === 'admin'}
-              />
-            )
-          })}
+      </div>
+
+      {/* ── Filters */}
+      <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+        {/* Search */}
+        <div style={{ position: 'relative', flex: '1', minWidth: '220px', maxWidth: '340px' }}>
+          <Search size={14} style={{ position: 'absolute', top: '50%', transform: 'translateY(-50%)', insetInlineStart: '10px', color: 'var(--muted-text)' }} />
+          <input
+            type="text"
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            placeholder={lang === 'ar' ? 'بحث في المستهدفات...' : 'Search targets…'}
+            style={{
+              width: '100%',
+              height: '36px',
+              paddingInlineStart: '32px',
+              paddingInlineEnd: '12px',
+              borderRadius: '8px',
+              border: '1px solid var(--border-input, #cbd5e1)',
+              background: 'var(--card-bg, #fff)',
+              fontSize: '12.5px',
+              color: 'var(--heading-text)',
+              boxSizing: 'border-box',
+            }}
+          />
+        </div>
+
+        {/* Target Type filter */}
+        <select value={filterType} onChange={e => { setFilterType(e.target.value as TargetType | ''); setPage(1) }} style={selectStyle}>
+          <option value="">{lang === 'ar' ? 'جميع الأنواع' : 'All Types'}</option>
+          <option value="sales_value">{lang === 'ar' ? 'قيمة المبيعات' : 'Sales Value'}</option>
+          <option value="sales_quantity">{lang === 'ar' ? 'كمية المبيعات' : 'Sales Quantity'}</option>
+          <option value="sellout_quantity">{lang === 'ar' ? 'كمية بيع للعملاء' : 'Sell-out Qty'}</option>
+          <option value="visit_count">{lang === 'ar' ? 'الزيارات' : 'Visit Count'}</option>
+          <option value="sample_quantity">{lang === 'ar' ? 'العينات' : 'Sample Qty'}</option>
+          <option value="collection_value">{lang === 'ar' ? 'التحصيل' : 'Collection'}</option>
+        </select>
+
+        {/* Period filter */}
+        <select value={filterPeriod} onChange={e => { setFilterPeriod(e.target.value as PeriodType | ''); setPage(1) }} style={selectStyle}>
+          <option value="">{lang === 'ar' ? 'جميع الفترات' : 'All Periods'}</option>
+          <option value="monthly">{lang === 'ar' ? 'شهري' : 'Monthly'}</option>
+          <option value="quarterly">{lang === 'ar' ? 'ربع سنوي' : 'Quarterly'}</option>
+          <option value="yearly">{lang === 'ar' ? 'سنوي' : 'Yearly'}</option>
+          <option value="custom">{lang === 'ar' ? 'مخصص' : 'Custom'}</option>
+        </select>
+
+        {/* Scope filter */}
+        <select value={filterScope} onChange={e => { setFilterScope(e.target.value as ScopeType | ''); setPage(1) }} style={selectStyle}>
+          <option value="">{lang === 'ar' ? 'جميع النطاقات' : 'All Scopes'}</option>
+          <option value="company">{lang === 'ar' ? 'الشركة' : 'Company'}</option>
+          <option value="business_unit">{lang === 'ar' ? 'وحدة الأعمال' : 'Business Unit'}</option>
+          <option value="territory">{lang === 'ar' ? 'المنطقة' : 'Territory'}</option>
+          <option value="flm_team">{lang === 'ar' ? 'فريق FLM' : 'FLM Team'}</option>
+          <option value="rep">{lang === 'ar' ? 'مندوب' : 'Rep'}</option>
+          <option value="distributor">{lang === 'ar' ? 'موزع' : 'Distributor'}</option>
+        </select>
+      </div>
+
+      {/* ── Error */}
+      {error && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '14px 18px', borderRadius: '12px', background: 'rgba(225,29,72,0.07)', border: '1px solid rgba(225,29,72,0.2)', color: 'var(--rose, #e11d48)' }}>
+          <AlertCircle size={18} />
+          <span style={{ fontSize: '13px' }}>{error}</span>
+          <button onClick={fetchTargets} style={{ marginInlineStart: 'auto', fontSize: '12px', padding: '4px 10px', border: '1px solid rgba(225,29,72,0.3)', borderRadius: '6px', background: 'transparent', cursor: 'pointer', color: 'var(--rose)' }}>
+            {lang === 'ar' ? 'إعادة المحاولة' : 'Retry'}
+          </button>
         </div>
       )}
 
-      {/* Target Form Modal (Create / Edit) */}
+      {/* ── Loading skeleton */}
+      {loading && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '16px' }}>
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div key={i} style={{ height: '220px', borderRadius: '18px', background: 'var(--surface-raised, #f1f5f9)', animation: 'pulse 1.5s ease-in-out infinite' }} />
+          ))}
+        </div>
+      )}
+
+      {/* ── Empty State */}
+      {!loading && !error && displayed.length === 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '48px 24px', textAlign: 'center', background: 'var(--card-bg, #fff)', borderRadius: '16px', border: '1px solid var(--border-card, #e2e8f0)' }}>
+          <TargetIcon size={44} style={{ color: 'var(--muted-text)', marginBottom: '12px' }} />
+          <h3 style={{ fontSize: '16px', fontWeight: 700, margin: '0 0 6px', color: 'var(--heading-text)' }}>
+            {lang === 'ar' ? 'لا توجد مستهدفات' : 'No targets found'}
+          </h3>
+          <p style={{ fontSize: '13px', color: 'var(--muted-text)', margin: '0 0 16px', maxWidth: '360px' }}>
+            {isAdmin
+              ? (lang === 'ar' ? 'أنشئ أول مستهدف للبدء في تتبع الأداء' : 'Create the first target to start tracking performance')
+              : (lang === 'ar' ? 'لا توجد مستهدفات مرئية لك حالياً' : 'No targets are currently visible to you')}
+          </p>
+          {isAdmin && (
+            <Button variant="primary" onClick={() => { setEditTarget(null); setShowForm(true) }}>
+              <Plus size={14} /> {lang === 'ar' ? 'إنشاء مستهدف' : 'Create Target'}
+            </Button>
+          )}
+        </div>
+      )}
+
+      {!loading && !error && displayed.length > 0 && (
+        <>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
+              gap: '16px',
+            }}
+          >
+            {displayed.map(t => (
+              <TargetCard
+                key={t.id}
+                target={t}
+                onEdit={handleEdit}
+                onArchive={handleArchiveClick}
+                canManage={isAdmin}
+              />
+            ))}
+          </div>
+
+          {/* Pagination */}
+          {total > pageSize && (
+            <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '12px', marginTop: '8px' }}>
+              <button
+                disabled={page === 1}
+                onClick={() => setPage(p => p - 1)}
+                style={{ padding: '6px 14px', borderRadius: '8px', border: '1px solid var(--border-soft)', background: 'var(--card-bg)', cursor: page === 1 ? 'not-allowed' : 'pointer', opacity: page === 1 ? 0.4 : 1 }}
+              >
+                {lang === 'ar' ? 'السابق' : 'Prev'}
+              </button>
+              <span style={{ fontSize: '13px', color: 'var(--muted-text)' }}>
+                {lang === 'ar' ? `صفحة ${page} من ${Math.ceil(total / pageSize)}` : `Page ${page} of ${Math.ceil(total / pageSize)}`}
+              </span>
+              <button
+                disabled={page >= Math.ceil(total / pageSize)}
+                onClick={() => setPage(p => p + 1)}
+                style={{ padding: '6px 14px', borderRadius: '8px', border: '1px solid var(--border-soft)', background: 'var(--card-bg)', cursor: page >= Math.ceil(total / pageSize) ? 'not-allowed' : 'pointer', opacity: page >= Math.ceil(total / pageSize) ? 0.4 : 1 }}
+              >
+                {lang === 'ar' ? 'التالي' : 'Next'}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* ── Modals */}
       <TargetFormModal
-        isOpen={isFormOpen}
-        onClose={() => {
-          setIsFormOpen(false)
-          setEditingTarget(null)
-        }}
-        onSave={handleSaveTarget}
-        targetToEdit={editingTarget}
+        isOpen={showForm}
+        onClose={() => setShowForm(false)}
+        onSaved={handleSaved}
+        targetToEdit={editTarget}
       />
 
-      {/* Target Delete Confirmation Modal */}
-      <TargetDeleteModal
-        isOpen={Boolean(deletingTarget)}
-        target={deletingTarget}
-        onClose={() => setDeletingTarget(null)}
-        onConfirm={handleDeleteConfirm}
+      <TargetArchiveModal
+        isOpen={showArchive}
+        target={archiveTarget}
+        onClose={() => setShowArchive(false)}
+        onArchived={handleSaved}
       />
-
-      {/* Toast Notification */}
-      {toastMessage && <Toast message={toastMessage} />}
-    </section>
+    </div>
   )
 }

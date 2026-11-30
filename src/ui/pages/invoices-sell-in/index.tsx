@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react'
-import { FileText, ArrowUpRight, Plus, Receipt, CheckCircle2, FileSpreadsheet } from 'lucide-react'
+import { FileText, ArrowUpRight, Plus, Receipt, CheckCircle2, FileSpreadsheet, ScanLine } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { Chip } from '@/ui/design-system/components/Chip'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
@@ -22,9 +22,11 @@ import { SellInMetrics } from '@/ui/pages/sell-in/components/SellInMetrics'
 import { SellInTable } from '@/ui/pages/sell-in/components/SellInTable'
 import { CreateSalesOrderDrawer } from '@/ui/pages/sell-in/components/CreateSalesOrderDrawer'
 import { SalesOrderDetailDrawer } from '@/ui/pages/sell-in/components/SalesOrderDetailDrawer'
+import { OcrDocumentInbox } from '@/ui/pages/invoices/components/OcrDocumentInbox'
+import { OcrUploadModal } from '@/ui/pages/invoices/components/OcrUploadModal'
 
 export interface InvoicesSellInPageProps {
-  initialTab?: 'invoices' | 'paid' | 'sell-in'
+  initialTab?: 'invoices' | 'paid' | 'sell-in' | 'ocr'
   onAddInvoice?: () => void
   onItemInvoice?: (invoice: StoredInvoice) => void
   invoiceFilter?: string | null
@@ -45,7 +47,7 @@ export default function InvoicesSellInPage({
   onAction,
 }: InvoicesSellInPageProps) {
   const { t, lang } = useT()
-  const [activeTab, setActiveTab] = useState<'invoices' | 'paid' | 'sell-in'>(initialTab)
+  const [activeTab, setActiveTab] = useState<'invoices' | 'paid' | 'sell-in' | 'ocr'>(initialTab)
 
   useEffect(() => {
     if (initialTab) {
@@ -165,6 +167,10 @@ export default function InvoicesSellInPage({
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
 
+  // --- OCR Tab State ---
+  const [ocrUploadOpen, setOcrUploadOpen] = useState(false)
+  const [ocrFocusDocId, setOcrFocusDocId] = useState<string | null>(null)
+
   const notify = (message: string) => {
     onAction?.(message)
     setNotice(message)
@@ -211,6 +217,11 @@ export default function InvoicesSellInPage({
           ) : activeTab === 'sell-in' ? (
             <Button variant="primary" onClick={() => setCreateOrderOpen(true)}>
               <Plus data-icon="inline-start" /> {t('salesOrders.createTitle')}
+            </Button>
+          ) : activeTab === 'ocr' ? (
+            <Button variant="primary" onClick={() => setOcrUploadOpen(true)}>
+              <ScanLine size={15} data-icon="inline-start" />
+              {lang === 'ar' ? 'رفع مستند للاستخراج' : 'Upload for OCR'}
             </Button>
           ) : null}
         </div>
@@ -351,6 +362,40 @@ export default function InvoicesSellInPage({
           <ArrowUpRight size={16} />
           <span>{t('invoicesSellIn.tabSellIn')}</span>
         </button>
+
+        {/* OCR Intake tab — available to admin/bum/flm */}
+        {(role === 'admin' || role === 'bum' || role === 'flm') && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'ocr'}
+            onClick={() => setActiveTab('ocr')}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '8px',
+              padding: '8px 18px',
+              borderRadius: '99px',
+              fontSize: '13.5px',
+              fontWeight: activeTab === 'ocr' ? 700 : 500,
+              cursor: 'pointer',
+              transition: 'all 0.18s ease',
+              border: activeTab === 'ocr'
+                ? '1px solid var(--violet, #7c3aed)'
+                : '1px solid var(--border-soft)',
+              background: activeTab === 'ocr'
+                ? 'rgba(124,58,237,0.10)'
+                : 'var(--surface)',
+              color: activeTab === 'ocr'
+                ? 'var(--violet, #7c3aed)'
+                : 'var(--muted-text)',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <ScanLine size={16} />
+            <span>{lang === 'ar' ? 'وارد OCR' : 'OCR Intake'}</span>
+          </button>
+        )}
       </div>
 
       {/* TAB 1: INVOICES CONTENT (Outstanding & Partially Paid & Pending & Approved) */}
@@ -472,6 +517,16 @@ export default function InvoicesSellInPage({
         </div>
       )}
 
+      {/* TAB 4: OCR INTAKE */}
+      {activeTab === 'ocr' && (
+        <div role="tabpanel" aria-label="OCR Invoice Intake">
+          <OcrDocumentInbox
+            onOpenUpload={() => setOcrUploadOpen(true)}
+            role={role}
+          />
+        </div>
+      )}
+
       {/* Sell-in Modals / Drawers */}
       {createOrderOpen && (
         <CreateSalesOrderDrawer
@@ -492,6 +547,16 @@ export default function InvoicesSellInPage({
       )}
 
       {notice && !onAction && <Toast message={notice} />}
+
+      {/* OCR Upload Modal */}
+      <OcrUploadModal
+        isOpen={ocrUploadOpen}
+        onClose={() => setOcrUploadOpen(false)}
+        onUploaded={(docId) => {
+          setOcrFocusDocId(docId)
+          notify(lang === 'ar' ? 'تم رفع المستند بنجاح — جارٍ معالجة OCR.' : 'Document uploaded — OCR processing queued.')
+        }}
+      />
     </section>
   )
 }

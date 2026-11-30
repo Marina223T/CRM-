@@ -1,157 +1,77 @@
 'use client'
 
-import { useState, useMemo } from 'react'
-import {
-  ArrowDownRight,
-  ArrowUpRight,
-  Award,
-  CheckCircle2,
-  ChevronRight,
-  Minus,
-  Search,
-  Sparkles,
-  Stethoscope,
-  Target,
-  TrendingUp,
-} from 'lucide-react'
-import { REP_SCORECARD_MOCK, type RepScorecardProfile } from '../mock-data'
-import { getAuthoritativeRepScorecard } from '@/data/mock/reportingAnalytics'
-import { useStore } from '@/data/mock/store'
-import { invoicesStore } from '@/data/mock/invoices'
-import { targetsStore } from '@/data/mock/targets'
-import { visitsStore } from '@/data/mock/visits'
-import { stockMovementsStore } from '@/data/mock/stockDerived'
-import { usersStore } from '@/data/mock/users'
-import { Avatar } from '@/ui/design-system/components/Avatar'
-import { StatusPill } from '@/ui/design-system/components/StatusPill'
-import { EmptyState } from '@/ui/design-system/components/EmptyState'
+import { useState, useEffect } from 'react'
+import { Award, Users, CheckCircle2, Gift } from 'lucide-react'
 import { useT } from '@/lib/i18n'
-import { formatCurrency } from '@/lib/format'
-import { getScopedUsers } from '@/lib/analytics/roleAnalytics'
-import type { UserRole } from '@/lib/auth/types'
+import { reportsApi, type VisitsMedicalReport, type TargetsPerformanceReport } from '@/lib/reports/reports-service'
 import type { ReportFiltersState } from './ReportFilters'
 
 export interface RepScorecardReportProps {
   filters: ReportFiltersState
-  role?: UserRole | string
+  role?: string
   currentUserName?: string
   currentUserId?: string
   businessUnit?: string
 }
 
-export function RepScorecardReport({
-  filters,
-  role = 'admin',
-  currentUserName = 'Alex Morgan',
-  currentUserId,
-  businessUnit,
-}: RepScorecardReportProps) {
-  const { t, lang } = useT()
-  const [selectedRepName, setSelectedRepName] = useState<string>(
-    role === 'rep' ? currentUserName : filters.reps[0] || 'Alex Morgan'
-  )
-  const [searchQuery, setSearchQuery] = useState('')
+export function RepScorecardReport({ filters }: RepScorecardReportProps) {
+  const { lang } = useT()
+  const [visitsData, setVisitsData] = useState<VisitsMedicalReport | null>(null)
+  const [targetsData, setTargetsData] = useState<TargetsPerformanceReport | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
 
-  // Scoped list of authorized reps based on reporting hierarchy
-  const scopedUserNames = useMemo(() => {
-    if (role === 'admin') return null
-    if (role === 'rep') return new Set([currentUserName.toLowerCase()])
-    const scoped = getScopedUsers({ id: currentUserId, name: currentUserName, role, businessUnit })
-    return new Set(scoped.map((u) => u.name.toLowerCase()))
-  }, [role, currentUserId, currentUserName, businessUnit])
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    setError(null)
 
-  // Current active rep profile
-  const repList = Object.values(REP_SCORECARD_MOCK).filter((r) => {
-    if (role === 'rep') return r.name.toLowerCase() === currentUserName.toLowerCase()
-    if (scopedUserNames && !scopedUserNames.has(r.name.toLowerCase())) return false
-    if (filters.reps.length > 0 && !filters.reps.includes(r.name)) return false
-    return true
-  })
+    Promise.all([
+      reportsApi.getVisitsMedical({}),
+      reportsApi.getTargetsPerformance({}),
+    ])
+      .then(([v, t]) => {
+        if (!cancelled) {
+          setVisitsData(v)
+          setTargetsData(t)
+          setLoading(false)
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : String(err))
+          setLoading(false)
+        }
+      })
 
-  const filteredRepList = repList.filter((r) => {
-    if (!searchQuery.trim()) return true
-    const q = searchQuery.toLowerCase()
-    return r.name.toLowerCase().includes(q) || r.email.toLowerCase().includes(q)
-  })
-
-  const invoices = useStore(invoicesStore)
-  const targets = useStore(targetsStore)
-  const visits = useStore(visitsStore)
-  const movements = useStore(stockMovementsStore)
-  const users = useStore(usersStore)
-
-  const baseRep = REP_SCORECARD_MOCK[selectedRepName] || repList[0] || REP_SCORECARD_MOCK['Alex Morgan']
-  const authoritative = useMemo(
-    () => getAuthoritativeRepScorecard(selectedRepName),
-    [selectedRepName, invoices, targets, visits, movements, users]
-  )
-  const currentRep: RepScorecardProfile = useMemo(() => {
-    return {
-      ...baseRep,
-      sales: authoritative.sales,
-      salesTarget: authoritative.salesTarget,
-      targetPct: authoritative.targetPct,
-      visitsLogged: authoritative.visitsLogged,
-      visitsTarget: authoritative.visitsTarget,
-      samplesDelivered: authoritative.samplesDistributed,
+    return () => {
+      cancelled = true
     }
-  }, [baseRep, authoritative])
+  }, [filters])
 
-  const renderTrendIcon = (trend: RepScorecardProfile['trend'], pct: number) => {
-    if (trend === 'up') {
-      return (
-        <span
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '4px',
-            color: 'var(--story-em, #3e9a78)',
-            fontWeight: 600,
-            fontSize: '12px',
-          }}
-        >
-          <ArrowUpRight style={{ width: '15px', height: '15px' }} />
-          {t('reports.scorecard.pacingPositive', { pct })}
-        </span>
-      )
-    }
-    if (trend === 'down') {
-      return (
-        <span
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '4px',
-            color: 'var(--rose-text)',
-            fontWeight: 600,
-            fontSize: '12px',
-          }}
-        >
-          <ArrowDownRight style={{ width: '15px', height: '15px' }} />
-          {t('reports.scorecard.pacingNegative', { pct })}
-        </span>
-      )
-    }
+  if (loading) {
     return (
-      <span
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '4px',
-          color: 'var(--amber-text)',
-          fontWeight: 600,
-          fontSize: '12px',
-        }}
-      >
-        <Minus style={{ width: '15px', height: '15px' }} />
-        {t('reports.scorecard.pacingSteady', { pct })}
-      </span>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+        <div style={{ height: '100px', borderRadius: '16px', background: 'var(--surface-raised, #f1f5f9)', animation: 'pulse 1.5s infinite' }} />
+        <div style={{ height: '300px', borderRadius: '16px', background: 'var(--surface-raised, #f1f5f9)', animation: 'pulse 1.5s infinite' }} />
+      </div>
     )
   }
 
+  if (error) {
+    return (
+      <div style={{ padding: '24px', borderRadius: '16px', background: 'rgba(225,29,72,0.06)', border: '1px solid rgba(225,29,72,0.2)', color: 'var(--rose, #e11d48)' }}>
+        {error}
+      </div>
+    )
+  }
+
+  const visitsKpis = visitsData?.kpis
+  const targetsKpis = targetsData?.kpis
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-      {/* 3 Summary Capsules for the selected representative */}
+      {/* 4 Scorecard KPI Capsules */}
       <div
         style={{
           display: 'grid',
@@ -159,305 +79,90 @@ export function RepScorecardReport({
           gap: '16px',
         }}
       >
-        <div
-          className="panel"
-          style={{
-            padding: '20px 24px',
-            borderRadius: '20px',
-            border: '1px solid var(--border-subtle)',
-          }}
-        >
-          <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--muted-text)' }}>
-            {t('reports.scorecard.totalSales')}
+        <div className="panel" style={{ padding: '20px 24px', borderRadius: '20px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--purple-text, #7c3aed)' }}>
+            <Award size={16} />
+            <span style={{ fontSize: '12px', fontWeight: 600 }}>{lang === 'ar' ? 'تحقيق الأهداف' : 'Target Attainment'}</span>
+          </div>
+          <div style={{ fontSize: '26px', fontWeight: 800, color: 'var(--purple-text, #7c3aed)', marginTop: '6px' }}>
+            {targetsKpis?.overall_attainment_pct ? `${parseFloat(targetsKpis.overall_attainment_pct).toFixed(1)}%` : '—'}
+          </div>
+          <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
+            {lang === 'ar' ? 'متوسط إنجاز الحصص المستهدفة' : 'Overall target quota achievement'}
           </span>
-          <div
-            style={{
-              fontSize: '26px',
-              fontWeight: 700,
-              color: 'var(--heading-text)',
-              margin: '6px 0 2px',
-              fontVariantNumeric: 'tabular-nums',
-            }}
-          >
-            {formatCurrency(currentRep.sales, 'EGP', lang)}
-          </div>
-          <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--story-em, #3e9a78)' }}>
-            {t('reports.scorecard.quotaTarget', { target: currentRep.salesTarget.toLocaleString(), pct: currentRep.targetPct })}
-          </div>
         </div>
 
-        <div
-          className="panel"
-          style={{
-            padding: '20px 24px',
-            borderRadius: '20px',
-            border: '1px solid var(--border-subtle)',
-          }}
-        >
-          <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--muted-text)' }}>
-            {t('reports.scorecard.detailingVisits')}
+        <div className="panel" style={{ padding: '20px 24px', borderRadius: '20px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--emerald, #10b981)' }}>
+            <CheckCircle2 size={16} />
+            <span style={{ fontSize: '12px', fontWeight: 600 }}>{lang === 'ar' ? 'الزيارات المنفذة' : 'Completed Visits'}</span>
+          </div>
+          <div style={{ fontSize: '26px', fontWeight: 800, color: 'var(--emerald, #10b981)', marginTop: '6px' }}>
+            {visitsKpis?.completed_visits || 0}
+          </div>
+          <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
+            {lang === 'ar' ? `نسبة الإنجاز ${visitsKpis?.completion_rate_pct ? parseFloat(visitsKpis.completion_rate_pct).toFixed(1) : 0}%` : `Completion rate: ${visitsKpis?.completion_rate_pct ? parseFloat(visitsKpis.completion_rate_pct).toFixed(1) : 0}%`}
           </span>
-          <div
-            style={{
-              fontSize: '26px',
-              fontWeight: 700,
-              color: 'var(--heading-text)',
-              margin: '6px 0 2px',
-              fontVariantNumeric: 'tabular-nums',
-            }}
-          >
-            {t('reports.scorecard.callsUnit', { calls: currentRep.visitsLogged })}
-          </div>
-          <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--ocean)' }}>
-            {t('reports.scorecard.cycleTarget', { target: currentRep.visitsTarget })}
-          </div>
         </div>
 
-        <div
-          className="panel"
-          style={{
-            padding: '20px 24px',
-            borderRadius: '20px',
-            border: '1px solid var(--border-subtle)',
-          }}
-        >
-          <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--muted-text)' }}>
-            {t('reports.scorecard.samplesConversion')}
+        <div className="panel" style={{ padding: '20px 24px', borderRadius: '20px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--sky, #0284c7)' }}>
+            <Users size={16} />
+            <span style={{ fontSize: '12px', fontWeight: 600 }}>{lang === 'ar' ? 'تغطية الأطباء' : 'Physician Coverage'}</span>
+          </div>
+          <div style={{ fontSize: '26px', fontWeight: 800, color: 'var(--heading-text)', marginTop: '6px' }}>
+            {visitsKpis?.hcp_coverage_count || 0}
+          </div>
+          <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
+            {lang === 'ar' ? 'طبيب تمت زيارتهم' : 'Distinct HCPs covered'}
           </span>
-          <div
-            style={{
-              fontSize: '26px',
-              fontWeight: 700,
-              color: 'var(--heading-text)',
-              margin: '6px 0 2px',
-              fontVariantNumeric: 'tabular-nums',
-            }}
-          >
-            {t('reports.scorecard.packsUnit', { packs: currentRep.samplesDelivered })}
+        </div>
+
+        <div className="panel" style={{ padding: '20px 24px', borderRadius: '20px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--ocean, #0284c7)' }}>
+            <Gift size={16} />
+            <span style={{ fontSize: '12px', fontWeight: 600 }}>{lang === 'ar' ? 'العينات الموزعة' : 'Samples Given'}</span>
           </div>
-          <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--story-em, #3e9a78)' }}>
-            {t('reports.scorecard.rxRate', { rate: currentRep.conversionRate })}
+          <div style={{ fontSize: '26px', fontWeight: 800, color: 'var(--heading-text)', marginTop: '6px' }}>
+            {parseFloat(visitsKpis?.total_samples_distributed || '0').toLocaleString()}
           </div>
+          <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
+            {lang === 'ar' ? 'وحدات عينات طبية مسلمة' : 'Medical samples distributed'}
+          </span>
         </div>
       </div>
 
-      {/* Main Chart: Rep Performance Trajectory & Target Curve */}
-      <div
-        className="panel"
-        style={{
-          padding: '24px',
-          borderRadius: '24px',
-          border: '1px solid var(--border-subtle)',
-        }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            marginBottom: '20px',
-            gap: '12px',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-            <Avatar initials={currentRep.avatarInitials} size="md" />
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 600, color: 'var(--heading-text)' }}>
-                  {currentRep.name}
-                </h3>
-                {renderTrendIcon(currentRep.trend, currentRep.trendPct)}
-              </div>
-              <p style={{ margin: '2px 0 0', fontSize: '13px', color: 'var(--muted-text)' }}>
-                {currentRep.territory}
-              </p>
-            </div>
-          </div>
-
-          {/* Admin Rep switcher buttons if multiple reps available */}
-          {role === 'admin' && repList.length > 1 && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-              {repList.map((r) => (
-                <button
-                  key={r.id}
-                  onClick={() => setSelectedRepName(r.name)}
-                  style={{
-                    padding: '6px 12px',
-                    borderRadius: '99px',
-                    border: '1px solid var(--border-subtle)',
-                    background: selectedRepName === r.name ? 'var(--ocean)' : 'var(--input-bg)',
-                    color: selectedRepName === r.name ? 'var(--text-on-primary)' : 'var(--heading-text)',
-                    fontSize: '12px',
-                    fontWeight: 500,
-                    cursor: 'pointer',
-                  }}
-                >
-                  {r.name.split(' ')[0]}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* SVG Performance Pacing Chart */}
-        <div style={{ width: '100%', overflowX: 'auto' }}>
-          <div style={{ minWidth: '550px' }}>
-            <svg viewBox="0 0 650 200" style={{ width: '100%', height: 'auto', display: 'block' }}>
-              {/* Target 100% line */}
-              <line x1="50" y1="80" x2="620" y2="80" stroke="var(--rose)" strokeWidth="1.5" strokeDasharray="4 4" />
-              <text x="44" y="84" textAnchor="end" fontSize="10" fill="var(--rose-text)">
-                {t('reports.scorecard.target100')}
-              </text>
-
-              {/* 50% line */}
-              <line x1="50" y1="135" x2="620" y2="135" stroke="var(--border-subtle)" strokeDasharray="2 2" />
-              <text x="44" y="139" textAnchor="end" fontSize="10" fill="var(--muted-text)">
-                50%
-              </text>
-
-              {/* Monthly curve */}
-              {(() => {
-                const months = ['May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct']
-                const coords = currentRep.monthlyPerformance.map((val, idx) => {
-                  const x = 70 + (idx / (months.length - 1)) * 520
-                  const y = 190 - (val / 120) * 140
-                  return { x, y, val, month: months[idx] }
-                })
-
-                const d = `M ${coords.map((c) => `${c.x},${c.y}`).join(' L ')}`
-
-                return (
-                  <g>
-                    <path d={d} fill="none" stroke="var(--ocean)" strokeWidth="3" strokeLinecap="round" />
-                    {coords.map((c) => (
-                      <g key={c.month}>
-                        <circle cx={c.x} cy={c.y} r="5" fill="var(--navy)" stroke="var(--card-bg)" strokeWidth="2" />
-                        <text
-                          x={c.x}
-                          y={c.y - 10}
-                          textAnchor="middle"
-                          fontSize="10"
-                          fontWeight="600"
-                          fill="var(--heading-text)"
-                        >
-                          {c.val}%
-                        </text>
-                        <text x={c.x} y="195" textAnchor="middle" fontSize="11" fill="var(--muted-text)">
-                          {c.month}
-                        </text>
-                      </g>
-                    ))}
-                  </g>
-                )
-              })()}
-            </svg>
-          </div>
-        </div>
-      </div>
-
-      {/* Rounded-row Table: All Reps Scorecard Comparison (or Personal accounts for Rep) */}
-      <div
-        className="panel"
-        style={{
-          padding: '20px 24px',
-          borderRadius: '24px',
-          border: '1px solid var(--border-subtle)',
-        }}
-      >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
-          <div>
-            <h3 style={{ margin: '0 0 4px', fontSize: '16px', fontWeight: 600, color: 'var(--heading-text)' }}>
-              {role === 'rep' ? t('reports.scorecard.myTableTitle') : t('reports.scorecard.allTableTitle')}
-            </h3>
-            <p style={{ margin: 0, fontSize: '13px', color: 'var(--muted-text)' }}>
-              {t('reports.scorecard.tableSubtitle')}
-            </p>
-          </div>
-          {role === 'admin' && (
-            <div style={{ position: 'relative', width: '220px' }}>
-              <Search size={14} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--muted-text)' }} />
-              <input
-                type="text"
-                placeholder={lang === 'ar' ? 'بحث عن مندوب...' : 'Search reps...'}
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                style={{
-                  width: '100%',
-                  height: '32px',
-                  paddingLeft: '30px',
-                  paddingRight: '10px',
-                  borderRadius: '8px',
-                  border: '1px solid var(--border-soft)',
-                  background: 'var(--input-bg)',
-                  fontSize: '12px',
-                  color: 'var(--heading-text)',
-                  boxSizing: 'border-box',
-                }}
-              />
-            </div>
-          )}
-        </div>
-
+      {/* Rep Activity Breakdown Table */}
+      <div className="panel" style={{ padding: '20px', borderRadius: '18px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
+        <h3 style={{ fontSize: '15px', fontWeight: 700, margin: '0 0 16px', color: 'var(--heading-text)' }}>
+          {lang === 'ar' ? 'مؤشرات الأداء التفصيلية لكل مندوب' : 'Individual Representative Performance Scorecard'}
+        </h3>
         <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: '0 8px', fontSize: '13px' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
             <thead>
-              <tr style={{ color: 'var(--muted-text)', textAlign: 'start', fontSize: '11px', textTransform: 'uppercase' }}>
-                <th style={{ padding: '8px 12px' }}>{t('reports.scorecard.thRep')}</th>
-                <th style={{ padding: '8px 12px', textAlign: 'right' }}>{t('reports.scorecard.thRevenue')}</th>
-                <th style={{ padding: '8px 12px', textAlign: 'right' }}>{t('reports.scorecard.thVisits')}</th>
-                <th style={{ padding: '8px 12px', textAlign: 'right' }}>{t('reports.scorecard.thSamples')}</th>
-                <th style={{ padding: '8px 12px', textAlign: 'right' }}>{t('reports.scorecard.thTargetPct')}</th>
-                <th style={{ padding: '8px 12px' }}>{t('reports.scorecard.thMomentum')}</th>
-                <th style={{ padding: '8px 12px', textAlign: 'center' }}>{t('reports.scorecard.thStanding')}</th>
+              <tr style={{ borderBottom: '1.5px solid var(--border-subtle, #e2e8f0)', textAlign: 'start' }}>
+                <th style={{ padding: '10px 12px' }}>{lang === 'ar' ? 'المندوب' : 'Representative'}</th>
+                <th style={{ padding: '10px 12px', textAlign: 'end' }}>{lang === 'ar' ? 'إجمالي الزيارات' : 'Visits'}</th>
+                <th style={{ padding: '10px 12px', textAlign: 'end' }}>{lang === 'ar' ? 'المنفذ' : 'Completed'}</th>
+                <th style={{ padding: '10px 12px', textAlign: 'end' }}>{lang === 'ar' ? 'الملغى' : 'Cancelled'}</th>
+                <th style={{ padding: '10px 12px', textAlign: 'end' }}>{lang === 'ar' ? 'العينات' : 'Samples'}</th>
               </tr>
             </thead>
             <tbody>
-              {filteredRepList.length === 0 ? (
+              {visitsData?.by_rep.length === 0 ? (
                 <tr>
-                  <td colSpan={7} style={{ padding: '24px', textAlign: 'center' }}>
-                    <EmptyState message={lang === 'ar' ? 'لا يوجد مندوب مطابق للبحث' : 'No representatives found'} />
+                  <td colSpan={5} style={{ padding: '24px', textAlign: 'center', color: 'var(--muted-text)' }}>
+                    {lang === 'ar' ? 'لا توجد بيانات للفترة المحددة' : 'No records found for the selected period'}
                   </td>
                 </tr>
               ) : (
-                filteredRepList.map((r) => (
-                  <tr
-                    key={r.id}
-                    onClick={() => role === 'admin' && setSelectedRepName(r.name)}
-                    style={{
-                      background: selectedRepName === r.name ? 'var(--mist-100, var(--input-bg))' : 'var(--input-bg)',
-                      borderRadius: '14px',
-                      cursor: role === 'admin' ? 'pointer' : 'default',
-                      outline: selectedRepName === r.name ? '2px solid var(--ocean)' : 'none',
-                    }}
-                  >
-                    <td style={{ padding: '12px 14px', borderTopLeftRadius: '14px', borderBottomLeftRadius: '14px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <Avatar initials={r.avatarInitials} size="sm" />
-                        <div>
-                          <div style={{ fontWeight: 600, color: 'var(--heading-text)' }}>{r.name}</div>
-                          <div style={{ fontSize: '11px', color: 'var(--muted-text)' }}>{r.email}</div>
-                        </div>
-                      </div>
-                    </td>
-                    <td style={{ padding: '12px', textAlign: 'right', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
-                      {formatCurrency(r.sales, 'EGP', lang)}
-                    </td>
-                    <td style={{ padding: '12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
-                      {r.visitsLogged} / {r.visitsTarget}
-                    </td>
-                    <td style={{ padding: '12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
-                      {r.samplesDelivered}
-                    </td>
-                    <td style={{ padding: '12px', textAlign: 'right', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
-                      <span style={{ color: r.targetPct >= 100 ? 'var(--story-em)' : 'var(--amber-text)' }}>
-                        {r.targetPct}%
-                      </span>
-                    </td>
-                    <td style={{ padding: '12px' }}>{renderTrendIcon(r.trend, r.trendPct)}</td>
-                    <td style={{ padding: '12px 14px', textAlign: 'center', borderTopRightRadius: '14px', borderBottomRightRadius: '14px' }}>
-                      <StatusPill status={r.targetPct >= 100 ? 'Achieved' : 'Pending'} />
-                    </td>
+                visitsData?.by_rep.map((r) => (
+                  <tr key={r.rep_id} style={{ borderBottom: '1px solid var(--border-subtle, #f1f5f9)' }}>
+                    <td style={{ padding: '12px', fontWeight: 600 }}>{r.rep_name}</td>
+                    <td style={{ padding: '12px', textAlign: 'end' }}>{r.total_visits}</td>
+                    <td style={{ padding: '12px', textAlign: 'end', fontWeight: 600, color: 'var(--emerald, #10b981)' }}>{r.completed_visits}</td>
+                    <td style={{ padding: '12px', textAlign: 'end', color: r.cancelled_visits > 0 ? 'var(--rose, #e11d48)' : 'var(--muted-text)' }}>{r.cancelled_visits}</td>
+                    <td style={{ padding: '12px', textAlign: 'end', fontWeight: 600 }}>{parseFloat(r.samples_count).toLocaleString()}</td>
                   </tr>
                 ))
               )}

@@ -1,19 +1,20 @@
 'use client'
 
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect, useCallback } from 'react'
 import {
   Activity,
   Plus,
   Boxes,
   Warehouse as WarehouseIcon,
   Package,
-  CheckCircle2,
+  DollarSign,
   PieChart,
   Calendar,
   MapPin,
   User,
   ChevronRight,
-  Edit3,
+  RefreshCw,
+  AlertCircle,
 } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
@@ -23,22 +24,15 @@ import { RecordWarehouseSellOutDrawer } from './components/RecordWarehouseSellOu
 import { WarehouseSellOutDetailDrawer } from './components/WarehouseSellOutDetailDrawer'
 import { AreaAggregationView } from './components/AreaAggregationView'
 import {
-  warehouseSellOutStore,
-  addOrUpdateWarehouseSellOutReport,
-  type WarehouseSellOutReport,
-  type SellOutReportItem,
-} from '@/data/mock/sell-out'
-import { warehousesStore } from '@/data/mock/warehouses'
-import { productsStore } from '@/data/mock/products'
-import { useStore } from '@/data/mock/store'
+  sellOutApi,
+  type SellOutTransactionRecord,
+  type SellOutSummaryKPIs,
+  type DistributorWarehouseRecord,
+} from '@/lib/sell-out/sell-out-service'
+import type { WarehouseSellOutReport, SellOutReportItem } from '@/data/mock/sell-out'
 import { useT } from '@/lib/i18n'
 import { formatDate } from '@/lib/format'
 import { ALL_MOCK_REPS } from '@/ui/design-system/components/RecordFormDrawer'
-import {
-  filterWarehouseSellOutByScope,
-  calculateTeamSellOutPerformance,
-  type TeamSellOutSummary,
-} from '@/data/mock/dataScope'
 import type { UserRole } from '@/lib/auth/types'
 
 export interface SellOutPageProps {
@@ -57,33 +51,25 @@ export default function SellOutPage({
   onAction,
 }: SellOutPageProps) {
   const { t, lang } = useT()
-  const reports = useStore(warehouseSellOutStore)
-  const allWarehouses = useStore(warehousesStore)
-  const allProducts = useStore(productsStore)
 
-  const scopedReports = useMemo(() => {
-    return filterWarehouseSellOutByScope(reports, { id: currentUserId, name: currentUserName, role, businessUnit })
-  }, [reports, currentUserId, currentUserName, role, businessUnit])
+  // Real backend data state
+  const [reports, setReports] = useState<WarehouseSellOutReport[]>([])
+  const [kpiData, setKpiData] = useState<SellOutSummaryKPIs | null>(null)
+  const [realWarehouses, setRealWarehouses] = useState<DistributorWarehouseRecord[]>([])
+  const [realProducts, setRealProducts] = useState<Array<{ id: string; name: string; name_ar?: string }>>([])
+  const [isLoading, setIsLoading] = useState(true)
+  const [fetchError, setFetchError] = useState<string | null>(null)
 
   const [activeTab, setActiveTab] = useState<'warehouse-view' | 'area-aggregation'>('warehouse-view')
 
   const [searchQuery, setSearchQuery] = useState('')
   const [activeFilters, setActiveFilters] = useState<SellOutFiltersState>({
-    reportingMonth: '2026-10', // Default to current reporting month
+    reportingMonth: 'All Months',
     area: 'All Areas',
     warehouseId: 'All Warehouses',
     repId: 'All Representatives',
     productName: 'All Products',
   })
-
-  const isManagerRole = role === 'admin' || role === 'first_line_manager' || role === 'business_unit_manager'
-  const teamPerformance = useMemo<TeamSellOutSummary | null>(() => {
-    if (!isManagerRole) return null
-    return calculateTeamSellOutPerformance(
-      { id: currentUserId, name: currentUserName, role, businessUnit },
-      activeFilters.reportingMonth === 'All Months' ? undefined : activeFilters.reportingMonth
-    )
-  }, [isManagerRole, currentUserId, currentUserName, role, businessUnit, activeFilters.reportingMonth])
 
   // Drawers & Selected report
   const [isEntryDrawerOpen, setIsEntryDrawerOpen] = useState(false)
@@ -97,42 +83,123 @@ export default function SellOutPage({
     window.setTimeout(() => setToastMessage(null), 4000)
   }
 
+  // Load real data from PostgreSQL backend
+  const loadData = useCallback(async () => {
+    setIsLoading(true)
+    setFetchError(null)
+    try {
+      const monthFilter = activeFilters.reportingMonth === 'All Months' ? undefined : activeFilters.reportingMonth
+      const [txRes, kpiRes, whRes, prodRes] = await Promise.all([
+        sellOutApi.listTransactions({
+          reporting_month: monthFilter,
+          page_size: 200,
+        }),
+        sellOutApi.getSummaryKPIs({
+          reporting_month: monthFilter,
+        }),
+        sellOutApi.listDistributorWarehouses(),
+        fetch('/api/v1/products')
+          .then((r) => (r.ok ? r.json() : { items: [] }))
+          .catch(() => ({ items: [] })),
+      ])
+
+      // Map backend SellOutTransactionRecord to frontend WarehouseSellOutReport
+      const mappedReports: WarehouseSellOutReport[] = (txRes.items || []).map((t) => ({
+        id: t.id,
+        reportingMonth: t.reporting_month,
+        warehouseId: t.distributor_warehouse_id,
+        warehouseCode: t.warehouse_code || 'WH-EXT',
+        warehouseName: t.warehouse_name || 'Distributor Warehouse',
+        warehouseName_ar: undefined,
+        area: t.warehouse_governorate || 'Area',
+        area_ar: undefined,
+        governorate: t.warehouse_governorate || 'Governorate',
+        governorate_ar: undefined,
+        repId: t.rep_id,
+        repName: t.rep_name || 'Representative',
+        repName_ar: undefined,
+        items: (t.lines || []).map((l) => ({
+          productId: l.product_id,
+          productName: l.product_name || 'Product',
+          productName_ar: l.product_name_ar || undefined,
+          quantity: Number(l.package_quantity || l.quantity || 0),
+          totalValueEgp: l.total_value_egp !== null && l.total_value_egp !== undefined ? Number(l.total_value_egp) : undefined,
+        })),
+        notes: t.notes || undefined,
+        submissionDate: t.sale_date,
+        updatedAt: t.updated_at,
+        transactionType: t.transaction_type,
+      }))
+
+      setReports(mappedReports)
+      setKpiData(kpiRes)
+      setRealWarehouses(whRes || [])
+      const prods = (prodRes.items || prodRes || []).map((p: any) => ({
+        id: p.id,
+        name: p.name,
+        name_ar: p.name_ar,
+      }))
+      setRealProducts(prods)
+    } catch (err: any) {
+      console.error('Failed to load Sell-Out data:', err)
+      setFetchError(err?.message || 'Failed to connect to Sell-Out service.')
+    } finally {
+      setIsLoading(false)
+    }
+  }, [activeFilters.reportingMonth])
+
+  useEffect(() => {
+    loadData()
+  }, [loadData])
+
   // Derive unique filter lists
   const availableMonths = useMemo(() => {
     const set = new Set<string>()
-    scopedReports.forEach((r) => set.add(r.reportingMonth))
+    reports.forEach((r) => set.add(r.reportingMonth))
     return Array.from(set).sort().reverse()
-  }, [scopedReports])
+  }, [reports])
 
   const availableAreas = useMemo(() => {
     const map = new Map<string, string>()
-    scopedReports.forEach((r) => {
+    reports.forEach((r) => {
       const id = r.area || r.governorate
       const name = lang === 'ar' && r.area_ar ? r.area_ar : r.area
       map.set(id, name)
     })
     return Array.from(map.entries()).map(([id, name]) => ({ id, name }))
-  }, [scopedReports, lang])
+  }, [reports, lang])
 
   const availableWarehouses = useMemo(() => {
-    return allWarehouses.map((w) => ({
+    return realWarehouses.map((w) => ({
       id: w.id,
-      name: lang === 'ar' ? w.name_ar : w.name,
+      name: lang === 'ar' && w.name_ar ? w.name_ar : w.name,
       code: w.code,
     }))
-  }, [allWarehouses, lang])
+  }, [realWarehouses, lang])
 
   const availableReps = useMemo(() => {
-    return ALL_MOCK_REPS.map((r) => ({ id: r.id, name: r.name }))
-  }, [])
+    const map = new Map<string, string>()
+    reports.forEach((r) => {
+      map.set(r.repId, r.repName)
+    })
+    if (map.size === 0) {
+      return ALL_MOCK_REPS.map((r) => ({ id: r.id, name: r.name }))
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }))
+  }, [reports])
 
   const availableProducts = useMemo(() => {
-    return allProducts.map((p) => (lang === 'ar' && p.name_ar ? p.name_ar : p.name))
-  }, [allProducts, lang])
+    if (realProducts.length > 0) {
+      return realProducts.map((p) => (lang === 'ar' && p.name_ar ? p.name_ar : p.name))
+    }
+    const set = new Set<string>()
+    reports.forEach((r) => r.items.forEach((it) => set.add(it.productName)))
+    return Array.from(set)
+  }, [realProducts, reports, lang])
 
   // Filtered reports matching user query & toolbar filters
   const filteredReports = useMemo(() => {
-    return scopedReports.filter((r) => {
+    return reports.filter((r) => {
       // 1. Month filter
       if (activeFilters.reportingMonth !== 'All Months') {
         if (r.reportingMonth !== activeFilters.reportingMonth) return false
@@ -181,44 +248,51 @@ export default function SellOutPage({
     })
   }, [reports, activeFilters, searchQuery])
 
-  // Summary KPIs computation
+  // Summary KPIs computation (Uses backend kpiData when available, fallback to filtered sum)
   const kpis = useMemo(() => {
     let totalQuantity = 0
+    let totalRecordedEgp = 0
+    let hasEgp = false
     const reportingWhSet = new Set<string>()
     const productsSoldSet = new Set<string>()
 
     filteredReports.forEach((r) => {
       reportingWhSet.add(r.warehouseId)
-      r.items.forEach((it) => {
+      r.items.forEach((it: any) => {
         totalQuantity += it.quantity
         if (it.quantity > 0) productsSoldSet.add(it.productName)
+        if (it.totalValueEgp !== undefined && it.totalValueEgp !== null) {
+          totalRecordedEgp += it.totalValueEgp
+          hasEgp = true
+        }
       })
     })
 
-    const totalActiveHubs = allWarehouses.filter((w) => w.status !== 'Inactive').length
+    const totalActiveHubs = realWarehouses.length || reportingWhSet.size
     const reportedHubsCount = reportingWhSet.size
-    const completionPct =
-      totalActiveHubs > 0 ? Math.round((reportedHubsCount / totalActiveHubs) * 100) : 100
 
     return {
-      totalQuantity,
-      reportingWarehouses: reportedHubsCount,
+      totalQuantity: kpiData ? Number(kpiData.total_net_quantity) : totalQuantity,
+      totalRecordedEgp: kpiData && kpiData.total_recorded_value_egp !== null && kpiData.total_recorded_value_egp !== undefined
+        ? Number(kpiData.total_recorded_value_egp)
+        : hasEgp ? totalRecordedEgp : null,
+      reportingWarehouses: kpiData ? kpiData.reporting_warehouses_count : reportedHubsCount,
       totalActiveHubs,
-      productsSold: productsSoldSet.size,
-      completionPct,
+      productsSold: kpiData ? kpiData.products_sold_count : productsSoldSet.size,
     }
-  }, [filteredReports, allWarehouses])
+  }, [filteredReports, realWarehouses, kpiData])
 
   // Selected report for detail drawer
   const selectedReport = useMemo(() => {
     return reports.find((r) => r.id === selectedReportId) || null
   }, [reports, selectedReportId])
 
-  // Save report handler
-  const handleSaveReport = (data: {
+  // Save report handler: Sends real PostgreSQL transaction
+  const handleSaveReport = async (data: {
     id?: string
     reportingMonth: string
     warehouseId: string
+    distributorId?: string
     warehouseCode: string
     warehouseName: string
     warehouseName_ar?: string
@@ -229,26 +303,37 @@ export default function SellOutPage({
     repId: string
     repName: string
     repName_ar?: string
-    items: SellOutReportItem[]
+    items: (SellOutReportItem & { productId?: string; totalValueEgp?: number })[]
     notes?: string
   }) => {
-    if (role === 'rep' && editingReport) {
-      if (editingReport.repName.toLowerCase() !== currentUserName.toLowerCase()) {
-        showToast(t('common.notAuthorized'))
-        return
-      }
+    const targetWh = realWarehouses.find((w) => w.id === data.warehouseId)
+    const distId = data.distributorId || targetWh?.distributor_id
+
+    if (!distId) {
+      throw new Error('Please select a valid distributor warehouse.')
     }
-    const isEdit = Boolean(data.id)
-    addOrUpdateWarehouseSellOutReport(
-      {
-        ...data,
-        repName: role === 'rep' ? currentUserName : data.repName,
-      },
-      currentUserName
-    )
-    showToast(isEdit ? t('sellOut.toast.updated') : t('sellOut.toast.saved'))
+
+    const payload = {
+      distributor_id: distId,
+      distributor_warehouse_id: data.warehouseId,
+      rep_id: role === 'rep' ? undefined : (data.repId && data.repId !== 'self' ? data.repId : undefined),
+      sale_date: `${data.reportingMonth}-15`,
+      notes: data.notes,
+      lines: data.items.map((it) => {
+        const prod = realProducts.find((p) => p.name === it.productName || p.id === it.productId)
+        return {
+          product_id: prod?.id || it.productId || '',
+          package_quantity: it.quantity,
+          total_value_egp: it.totalValueEgp,
+        }
+      }),
+    }
+
+    await sellOutApi.createTransaction(payload)
+    showToast(t('sellOut.toast.saved'))
     setIsEntryDrawerOpen(false)
     setEditingReport(null)
+    await loadData()
   }
 
   const handleOpenEdit = (report: WarehouseSellOutReport) => {
@@ -279,7 +364,6 @@ export default function SellOutPage({
   const flatRows: FlatRow[] = useMemo(() => {
     const rows: FlatRow[] = []
     filteredReports.forEach((r) => {
-      // If product filter active, only include matching product row
       const targetItems =
         activeFilters.productName !== 'All Products'
           ? r.items.filter((it) => {
@@ -324,7 +408,10 @@ export default function SellOutPage({
           <p className="story">{t('sellOut.story')}</p>
         </div>
 
-        <div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <Button variant="secondary" onClick={() => loadData()} disabled={isLoading} title="Refresh">
+            <RefreshCw size={15} className={isLoading ? 'animate-spin' : ''} />
+          </Button>
           <Button
             variant="primary"
             onClick={() => {
@@ -336,6 +423,31 @@ export default function SellOutPage({
           </Button>
         </div>
       </div>
+
+      {/* Error Banner */}
+      {fetchError && (
+        <div
+          style={{
+            padding: '14px 18px',
+            borderRadius: '12px',
+            background: 'rgba(239, 68, 68, 0.08)',
+            border: '1px solid rgba(239, 68, 68, 0.25)',
+            color: '#dc2626',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            fontSize: '13.5px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <AlertCircle size={18} />
+            <span>{fetchError}</span>
+          </div>
+          <Button variant="secondary" onClick={() => loadData()}>
+            {t('common.retry') || 'Retry'}
+          </Button>
+        </div>
+      )}
 
       {/* Summary KPI Strip */}
       <div
@@ -380,7 +492,46 @@ export default function SellOutPage({
           </p>
         </div>
 
-        {/* KPI 2: Number of Reporting Warehouses */}
+        {/* KPI 2: Total Recorded Value in EGP */}
+        <div className="panel" style={{ padding: '20px' }}>
+          <div className="panel-head" style={{ marginBottom: '8px' }}>
+            <div>
+              <span className="eyebrow" style={{ fontSize: '11px' }}>
+                Total Recorded Value
+              </span>
+              <h3 style={{ fontSize: '24px', margin: '4px 0 0' }}>
+                {kpis.totalRecordedEgp !== null ? (
+                  <>
+                    {kpis.totalRecordedEgp.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}{' '}
+                    <small style={{ fontSize: '14px', color: 'var(--muted-text)', fontWeight: 600 }}>EGP</small>
+                  </>
+                ) : (
+                  <span style={{ fontSize: '16px', color: 'var(--muted-text)', fontWeight: 500 }}>
+                    Not Recorded
+                  </span>
+                )}
+              </h3>
+            </div>
+            <div
+              style={{
+                width: '38px',
+                height: '38px',
+                borderRadius: '10px',
+                background: 'rgba(16, 185, 129, 0.12)',
+                color: '#10b981',
+                display: 'grid',
+                placeItems: 'center',
+              }}
+            >
+              <DollarSign size={20} />
+            </div>
+          </div>
+          <p style={{ margin: 0, fontSize: '12px', color: 'var(--muted-text)' }}>
+            Excluding transactions without recorded value
+          </p>
+        </div>
+
+        {/* KPI 3: Number of Reporting Warehouses */}
         <div className="panel" style={{ padding: '20px' }}>
           <div className="panel-head" style={{ marginBottom: '8px' }}>
             <div>
@@ -406,11 +557,11 @@ export default function SellOutPage({
             </div>
           </div>
           <p style={{ margin: 0, fontSize: '12px', color: 'var(--muted-text)' }}>
-            of {kpis.totalActiveHubs} active regional hubs
+            of {kpis.totalActiveHubs} active external hubs
           </p>
         </div>
 
-        {/* KPI 3: Products Sold */}
+        {/* KPI 4: Products Sold */}
         <div className="panel" style={{ padding: '20px' }}>
           <div className="panel-head" style={{ marginBottom: '8px' }}>
             <div>
@@ -439,121 +590,7 @@ export default function SellOutPage({
             Active SKUs in field distribution
           </p>
         </div>
-
-        {/* KPI 4: Reporting Completion Status */}
-        <div className="panel" style={{ padding: '20px' }}>
-          <div className="panel-head" style={{ marginBottom: '8px' }}>
-            <div>
-              <span className="eyebrow" style={{ fontSize: '11px' }}>
-                {t('sellOut.kpi.completionStatus')}
-              </span>
-              <h3 style={{ fontSize: '24px', margin: '4px 0 0' }}>
-                {kpis.completionPct}%
-              </h3>
-            </div>
-            <div
-              style={{
-                width: '38px',
-                height: '38px',
-                borderRadius: '10px',
-                background:
-                  kpis.completionPct >= 100
-                    ? 'rgba(5, 150, 105, 0.12)'
-                    : 'rgba(245, 158, 11, 0.12)',
-                color: kpis.completionPct >= 100 ? '#059669' : '#d97706',
-                display: 'grid',
-                placeItems: 'center',
-              }}
-            >
-              <CheckCircle2 size={20} />
-            </div>
-          </div>
-          <div
-            style={{
-              width: '100%',
-              height: '6px',
-              borderRadius: '99px',
-              background: 'var(--border-soft)',
-              overflow: 'hidden',
-              marginTop: '8px',
-            }}
-          >
-            <div
-              style={{
-                width: `${Math.min(100, kpis.completionPct)}%`,
-                height: '100%',
-                borderRadius: '99px',
-                background:
-                  kpis.completionPct >= 100
-                    ? '#059669'
-                    : 'linear-gradient(90deg, #f59e0b, #059669)',
-              }}
-            />
-          </div>
-        </div>
       </div>
-
-      {/* Team Performance vs Targets (Manager Scope) */}
-      {teamPerformance && teamPerformance.reps.length > 0 && (
-        <div className="panel" style={{ padding: '20px', marginTop: '16px', marginBottom: '16px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
-            <div>
-              <span className="eyebrow" style={{ fontSize: '11px' }}>
-                {lang === 'ar' ? 'أداء الفريق مقابل المستهدفات' : 'Team Performance vs Targets'}
-              </span>
-              <h3 style={{ margin: '4px 0 0', fontSize: '16px' }}>
-                {lang === 'ar' ? 'متابعة مبيعات المندوبين والمستهدف الشهري' : 'Team Sell-out & Target Achievement'}
-              </h3>
-            </div>
-            <div style={{ textAlign: 'end' }}>
-              <span style={{ fontSize: '13px', color: 'var(--muted-text)' }}>
-                {lang === 'ar' ? 'إجمالي الفريق' : 'Team Total'}:{' '}
-                <strong style={{ color: 'var(--heading-text, var(--navy))' }}>{teamPerformance.totalActual.toLocaleString()} / {teamPerformance.totalTarget.toLocaleString()}</strong> ({teamPerformance.totalAchievementRate}%)
-              </span>
-            </div>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
-            {teamPerformance.reps.map((rep) => (
-              <div
-                key={rep.repId}
-                style={{
-                  padding: '12px',
-                  borderRadius: '8px',
-                  border: '1px solid var(--border-soft)',
-                  background: 'var(--surface)',
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px' }}>
-                  <strong style={{ fontSize: '13px' }}>{rep.repName}</strong>
-                  <span
-                    style={{
-                      fontSize: '12px',
-                      fontWeight: 700,
-                      color: rep.achievementRate >= 100 ? '#16a34a' : rep.achievementRate >= 80 ? '#2563eb' : '#d97706',
-                    }}
-                  >
-                    {rep.achievementRate}%
-                  </span>
-                </div>
-                <div style={{ fontSize: '11px', color: 'var(--muted-text)', marginBottom: '6px' }}>
-                  {rep.actualUnits.toLocaleString()} / {rep.targetUnits.toLocaleString()} {lang === 'ar' ? 'علبة' : 'units'}
-                  {rep.remainingUnits > 0 && ` (${lang === 'ar' ? 'متبقي' : 'remaining'}: ${rep.remainingUnits.toLocaleString()})`}
-                </div>
-                <div style={{ height: '6px', width: '100%', background: 'var(--border-soft)', borderRadius: '3px', overflow: 'hidden' }}>
-                  <div
-                    style={{
-                      height: '100%',
-                      width: `${Math.min(100, rep.achievementRate)}%`,
-                      background: rep.achievementRate >= 100 ? '#16a34a' : rep.achievementRate >= 80 ? '#2563eb' : '#d97706',
-                    }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
       {/* Internal Navigation Tabs (Warehouse-Level vs Area Aggregation) */}
       <div
@@ -670,7 +707,12 @@ export default function SellOutPage({
 
       {/* Tab 1: Warehouse-Level Records */}
       {activeTab === 'warehouse-view' ? (
-        flatRows.length === 0 ? (
+        isLoading ? (
+          <div style={{ padding: '60px', textAlign: 'center', color: 'var(--muted-text)' }}>
+            <RefreshCw size={24} className="animate-spin" style={{ margin: '0 auto 12px' }} />
+            <p>Loading Sell-Out records...</p>
+          </div>
+        ) : flatRows.length === 0 ? (
           <div style={{ marginTop: '20px' }}>
             <EmptyState message={t('sellOut.empty')} />
             <div style={{ display: 'flex', justifyContent: 'center', marginTop: '12px' }}>
@@ -787,7 +829,7 @@ export default function SellOutPage({
           </div>
         )
       ) : (
-        /* Tab 2: Area-Level Aggregation (Derived dynamically from warehouse records) */
+        /* Tab 2: Area-Level Aggregation */
         <AreaAggregationView
           reports={filteredReports}
           reportingMonth={activeFilters.reportingMonth}
@@ -814,6 +856,8 @@ export default function SellOutPage({
         existingReport={editingReport}
         currentUserName={currentUserName}
         role={role === 'rep' ? 'rep' : 'admin'}
+        availableWarehouses={realWarehouses}
+        availableProducts={realProducts}
       />
 
       {/* Toast Feedback */}

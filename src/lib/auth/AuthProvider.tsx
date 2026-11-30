@@ -11,6 +11,7 @@ export interface AuthContextType {
   signIn: (email: string, password: string) => Promise<User>
   signOut: () => void
   isLoading: boolean
+  refreshUser: () => Promise<void>
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined)
@@ -19,12 +20,52 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [isLoading, setIsLoading] = useState(true)
 
-  useEffect(() => {
-    const session = authService.getSession()
-    if (session?.user) {
-      setUser(session.user)
+  const refreshUser = async () => {
+    try {
+      const currentUser = await authService.fetchCurrentUser()
+      if (currentUser) {
+        setUser(currentUser)
+        authService.setSessionUser(currentUser)
+      } else {
+        // If server session invalid, check local cache or clear
+        const cachedSession = authService.getSession()
+        if (!cachedSession) {
+          setUser(null)
+        }
+      }
+    } catch {
+      // Offline fallback: keep cached session if exists
+      const session = authService.getSession()
+      if (session?.user) {
+        setUser(session.user)
+      }
     }
-    setIsLoading(false)
+  }
+
+  useEffect(() => {
+    let isMounted = true
+
+    // Check cached session first for fast load
+    const cached = authService.getSession()
+    if (cached?.user) {
+      setUser(cached.user)
+    }
+
+    // Then revalidate session against backend /auth/me
+    authService.fetchCurrentUser().then((backendUser) => {
+      if (!isMounted) return
+      if (backendUser) {
+        setUser(backendUser)
+        authService.setSessionUser(backendUser)
+      } else if (cached?.user) {
+        // Backend returned unauthenticated, clear expired session
+        authService.signOut()
+        setUser(null)
+      }
+      setIsLoading(false)
+    }).catch(() => {
+      if (isMounted) setIsLoading(false)
+    })
 
     const handleLiveUpdate = (e: Event) => {
       const customEvent = e as CustomEvent<User>
@@ -40,7 +81,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     window.addEventListener('navigen_user_updated', handleLiveUpdate)
-    return () => window.removeEventListener('navigen_user_updated', handleLiveUpdate)
+    return () => {
+      isMounted = false
+      window.removeEventListener('navigen_user_updated', handleLiveUpdate)
+    }
   }, [])
 
   const handleSignIn = async (email: string, password: string): Promise<User> => {
@@ -49,8 +93,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return signedInUser
   }
 
-  const handleSignOut = () => {
-    authService.signOut()
+  const handleSignOut = async () => {
+    await authService.signOut()
     setUser(null)
   }
 
@@ -66,6 +110,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         signIn: handleSignIn,
         signOut: handleSignOut,
         isLoading,
+        refreshUser,
       }}
     >
       {children}

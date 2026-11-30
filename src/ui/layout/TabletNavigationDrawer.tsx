@@ -321,23 +321,25 @@ export function TabletNavigationDrawer({
               onClose()
               onOpenLogout()
             }}
+            className="tablet-logout-btn"
             style={{
               display: 'flex',
               alignItems: 'center',
               gap: '12px',
-              padding: '10px 12px',
+              padding: '12px 14px',
               borderRadius: '12px',
-              border: 'none',
-              background: 'rgba(217, 121, 139, 0.15)',
-              color: 'var(--rose, #D9798B)',
+              border: '1px solid rgba(239, 68, 68, 0.3)',
+              background: 'rgba(239, 68, 68, 0.1)',
+              color: '#ef4444',
               fontWeight: 600,
               fontSize: '13px',
               cursor: 'pointer',
               textAlign: 'start',
+              width: '100%',
             }}
           >
-            <LogOut size={17} />
-            <span>{t('nav.logout')}</span>
+            <LogOut size={17} color="#ef4444" style={{ color: '#ef4444', stroke: '#ef4444' }} />
+            <span style={{ color: '#ef4444', fontWeight: 600 }}>{t('nav.logout')}</span>
           </button>
         </div>
       </div>

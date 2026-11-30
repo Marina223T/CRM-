@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useMemo } from 'react'
+import { useState, useEffect, useMemo, useCallback } from 'react'
 import {
   BadgeDollarSign,
   Plus,
@@ -9,37 +9,32 @@ import {
   FileText,
   Search,
   X,
+  RefreshCw,
 } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { Toast } from '@/ui/design-system/components/Toast'
 import { useT } from '@/lib/i18n'
 import { formatCurrency } from '@/lib/format'
-import { useStore } from '@/data/mock/store'
-import {
-  collectionsStore,
-  collectionTargetStore,
-  updateCollectionTarget,
-  calculateCashInKpis,
-  addCollectionPayment,
-  toCollectionInvoice,
-  getInvoicePaymentSummary,
-  type PaymentRecord,
-  type CollectionInvoice,
-} from '@/data/mock/cash-in'
-import { invoicesStore } from '@/data/mock/invoices'
-import { Modal } from '@/ui/design-system/components/Modal'
+import { cashInApi } from '@/lib/cash-in/cash-in-service'
+import type { CashInKPIs, CashReceiptRecord, DistributorARSummary } from '@/lib/cash-in/cash-in-service'
 import { RecordCollectionDrawer } from './components/RecordCollectionDrawer'
 import { OutstandingInvoicesView } from './components/OutstandingInvoicesView'
 import { CustomerStatementView } from './components/CustomerStatementView'
 import { OverdueCollectionsView } from './components/OverdueCollectionsView'
-import { ALL_MOCK_REPS } from '@/ui/design-system/components/RecordFormDrawer'
-import { getAuthorizedScope } from '@/data/mock/dataScope'
 import type { UserRole } from '@/lib/auth/types'
 
 export interface CashInPageProps {
   role?: UserRole | string
   currentUserName?: string
   onAction?: (msg: string) => void
+}
+
+const EMPTY_KPIS: CashInKPIs = {
+  total_collected: '0.00',
+  receipt_count: 0,
+  outstanding_receivables: '0.00',
+  overdue_receivables: '0.00',
+  collection_rate: '0.00',
 }
 
 export default function CashInPage({
@@ -49,37 +44,24 @@ export default function CashInPage({
 }: CashInPageProps) {
   const { t, lang } = useT()
 
-  // Reactive Stores: shared invoices store as the single source of truth
-  const storedInvoices = useStore(invoicesStore)
-  const invoices = useMemo(() => {
-    const scope = getAuthorizedScope({ name: currentUserName, role })
-    return storedInvoices
-      .filter((inv) => {
-        if (inv.status === 'Rejected') return false
-        if (scope.isCompanyWide) return true
-        if (scope.isMarketingOnly) return false
-        const names = new Set((scope.repNames as string[]).map((n) => n.toLowerCase()))
-        return Boolean(inv.repName && names.has(inv.repName.toLowerCase()))
-      })
-      .map(toCollectionInvoice)
-  }, [storedInvoices, currentUserName, role])
-  const payments = useStore(collectionsStore)
+  // ── Live API state ──────────────────────────────────────────────────────────
+  const [kpis, setKpis] = useState<CashInKPIs>(EMPTY_KPIS)
+  const [kpisLoading, setKpisLoading] = useState(true)
+  const [kpisError, setKpisError] = useState<string | null>(null)
 
-  // Page Tabs: Outstanding Invoices, Customer Statement, Overdue Collections
-  const [activeTab, setActiveTab] = useState<'outstanding' | 'statement' | 'overdue'>('outstanding')
+  const [receipts, setReceipts] = useState<CashReceiptRecord[]>([])
+  const [receiptsLoading, setReceiptsLoading] = useState(true)
+  const [receiptsError, setReceiptsError] = useState<string | null>(null)
+  const [receiptsTotal, setReceiptsTotal] = useState(0)
 
-  // Search State for invoices
+  const [distributorSummary, setDistributorSummary] = useState<DistributorARSummary[]>([])
+
+  // ── UI state ────────────────────────────────────────────────────────────────
+  const [activeTab, setActiveTab] = useState<'outstanding' | 'statement' | 'overdue' | 'receipts'>('outstanding')
   const [searchQuery, setSearchQuery] = useState('')
-
-  // Drawer & Modal State
   const [isRecordDrawerOpen, setIsRecordDrawerOpen] = useState(false)
-  const [preselectedCustomerId, setPreselectedCustomerId] = useState<string | null>(null)
+  const [preselectedDistributorId, setPreselectedDistributorId] = useState<string | null>(null)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
-
-  // Target Management State
-  const collectionTarget = useStore(collectionTargetStore)
-  const [isTargetModalOpen, setIsTargetModalOpen] = useState(false)
-  const [newTargetValue, setNewTargetValue] = useState(String(collectionTarget.monthlyTarget))
 
   const showToast = (msg: string) => {
     setToastMessage(msg)
@@ -87,92 +69,109 @@ export default function CashInPage({
     window.setTimeout(() => setToastMessage(null), 4000)
   }
 
-  // Derive available customer list
-  const availableCustomers = useMemo(() => {
-    const map = new Map<string, { id: string; name: string; name_ar?: string }>()
-    invoices.forEach((inv) => {
-      if (!map.has(inv.customerId)) {
-        map.set(inv.customerId, {
-          id: inv.customerId,
-          name: inv.customerName,
-          name_ar: inv.customerName_ar,
-        })
-      }
-    })
-    return Array.from(map.values())
-  }, [invoices])
+  // ── Load KPIs ───────────────────────────────────────────────────────────────
+  const loadKpis = useCallback(async () => {
+    setKpisLoading(true)
+    setKpisError(null)
+    try {
+      const data = await cashInApi.getKPIs()
+      setKpis(data)
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to load KPIs'
+      setKpisError(msg)
+    } finally {
+      setKpisLoading(false)
+    }
+  }, [])
 
-  // Count metrics for tab badges
-  const outstandingCount = useMemo(() => {
-    return invoices
-      .map((inv) => getInvoicePaymentSummary(inv, payments))
-      .filter((s) => s.remainingBalance > 0).length
-  }, [invoices, payments])
+  // ── Load Receipts ───────────────────────────────────────────────────────────
+  const loadReceipts = useCallback(async () => {
+    setReceiptsLoading(true)
+    setReceiptsError(null)
+    try {
+      const data = await cashInApi.listReceipts({ page: 1, page_size: 50 })
+      setReceipts(data.items)
+      setReceiptsTotal(data.total)
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to load receipts'
+      setReceiptsError(msg)
+    } finally {
+      setReceiptsLoading(false)
+    }
+  }, [])
 
-  const overdueCount = useMemo(() => {
-    return invoices
-      .map((inv) => getInvoicePaymentSummary(inv, payments))
-      .filter((s) => s.isOverdue).length
-  }, [invoices, payments])
+  // ── Load Distributor Summary ────────────────────────────────────────────────
+  const loadDistributorSummary = useCallback(async () => {
+    try {
+      const data = await cashInApi.getDistributorSummary()
+      setDistributorSummary(data.items)
+    } catch {
+      // Non-critical — tabs still function
+    }
+  }, [])
 
-  // Dynamic KPIs derived from active stores and internal payment records
-  const kpis = useMemo(() => {
-    const scopedInvoices = role === 'rep'
-      ? invoices.filter((i) => i.repName.toLowerCase() === currentUserName.toLowerCase())
-      : invoices
-    const scopedPayments = role === 'rep'
-      ? payments.filter((p) => p.receivedBy.toLowerCase() === currentUserName.toLowerCase())
-      : payments
+  useEffect(() => {
+    loadKpis()
+    loadReceipts()
+    loadDistributorSummary()
+  }, [loadKpis, loadReceipts, loadDistributorSummary])
 
-    return calculateCashInKpis(scopedInvoices, scopedPayments)
-  }, [invoices, payments, role, currentUserName])
-
-  // Handlers
-  const handleRecordPayment = (paymentData: Omit<PaymentRecord, 'id' | 'created_at' | 'status'>) => {
-    const saved = addCollectionPayment(paymentData)
+  // ── Handlers ────────────────────────────────────────────────────────────────
+  const handleReceiptCreated = useCallback((receipt: CashReceiptRecord) => {
     showToast(
       lang === 'ar'
-        ? `تم تسجيل التحصيل بنجاح (${saved.receiptNumber}) بمبلغ ${formatCurrency(saved.amount, 'EGP', lang)}`
-        : `Payment receipt ${saved.receiptNumber} recorded successfully (${formatCurrency(saved.amount, 'EGP', lang)})`,
+        ? `تم تسجيل التحصيل بنجاح (${receipt.receipt_number}) بمبلغ ${formatCurrency(Number(receipt.amount), 'EGP', lang)}`
+        : `Payment receipt ${receipt.receipt_number} recorded successfully (${formatCurrency(Number(receipt.amount), 'EGP', lang)})`
     )
-  }
+    loadKpis()
+    loadReceipts()
+    loadDistributorSummary()
+  }, [lang, loadKpis, loadReceipts, loadDistributorSummary])
 
-  const handleOpenCollectForCustomer = (customerId: string) => {
-    setPreselectedCustomerId(customerId)
+  const handleVoidReceipt = useCallback(async (receiptId: string, reason: string) => {
+    try {
+      await cashInApi.voidReceipt(receiptId, reason)
+      showToast(lang === 'ar' ? 'تم إلغاء الإيصال بنجاح' : 'Receipt voided successfully')
+      loadKpis()
+      loadReceipts()
+      loadDistributorSummary()
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to void receipt'
+      showToast(`Error: ${msg}`)
+    }
+  }, [lang, loadKpis, loadReceipts, loadDistributorSummary])
+
+  const handleOpenCollectForDistributor = (distributorId: string) => {
+    setPreselectedDistributorId(distributorId)
     setIsRecordDrawerOpen(true)
   }
 
-  const handleOpenCollectForInvoice = (invoice: CollectionInvoice) => {
-    setPreselectedCustomerId(invoice.customerId)
-    setIsRecordDrawerOpen(true)
+  // ── Derived counts for tab badges ────────────────────────────────────────────
+  const outstandingCount = useMemo(() =>
+    distributorSummary.filter(d => Number(d.outstanding) > 0).length,
+    [distributorSummary]
+  )
+  const overdueCount = useMemo(() =>
+    distributorSummary.filter(d => Number(d.overdue) > 0).length,
+    [distributorSummary]
+  )
+
+  const renderKpiValue = (val: string | number, loading: boolean, color?: string) => {
+    if (loading) return <span style={{ color: 'var(--muted-text)', fontSize: '16px' }}>—</span>
+    return (
+      <strong style={{ fontSize: '22px', fontWeight: 800, color: color || 'var(--heading-text)', display: 'block' }}>
+        {typeof val === 'string' ? formatCurrency(Number(val), 'EGP', lang) : formatCurrency(val, 'EGP', lang)}
+      </strong>
+    )
   }
 
   return (
     <section className="cash-in-page" style={{ paddingBottom: '60px' }}>
       {/* Page Header */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: '16px',
-          marginBottom: '24px',
-        }}
-      >
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px', marginBottom: '24px' }}>
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <div
-              style={{
-                width: '38px',
-                height: '38px',
-                borderRadius: '12px',
-                background: 'rgba(2, 132, 199, 0.1)',
-                color: 'var(--sky, #0284c7)',
-                display: 'grid',
-                placeItems: 'center',
-              }}
-            >
+            <div style={{ width: '38px', height: '38px', borderRadius: '12px', background: 'rgba(2, 132, 199, 0.1)', color: 'var(--sky, #0284c7)', display: 'grid', placeItems: 'center' }}>
               <BadgeDollarSign size={22} />
             </div>
             <h1 style={{ fontSize: '24px', fontWeight: 800, color: 'var(--heading-text)', margin: 0 }}>
@@ -184,340 +183,131 @@ export default function CashInPage({
           </p>
         </div>
 
-        <Button
-          variant="primary"
-          onClick={() => {
-            setPreselectedCustomerId(null)
-            setIsRecordDrawerOpen(true)
-          }}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '8px',
-            height: '42px',
-            padding: '0 18px',
-            borderRadius: '14px',
-            fontWeight: 700,
-          }}
-        >
-          <Plus size={17} />
-          <span>{t('cashIn.actions.recordPayment')}</span>
-        </Button>
+        <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+          <button
+            type="button"
+            onClick={() => { loadKpis(); loadReceipts(); loadDistributorSummary() }}
+            style={{ border: 0, background: 'transparent', cursor: 'pointer', color: 'var(--muted-text)', padding: '8px', borderRadius: '8px' }}
+            title={lang === 'ar' ? 'تحديث' : 'Refresh'}
+          >
+            <RefreshCw size={17} />
+          </button>
+          <Button
+            variant="primary"
+            onClick={() => { setPreselectedDistributorId(null); setIsRecordDrawerOpen(true) }}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', height: '42px', padding: '0 18px', borderRadius: '14px', fontWeight: 700 }}
+          >
+            <Plus size={17} />
+            <span>{t('cashIn.actions.recordPayment')}</span>
+          </Button>
+        </div>
       </div>
 
-      {/* KPI Cards Strip (5 Cards) */}
-      <div
-        className="kpi-grid"
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
-          gap: '14px',
-          marginBottom: '28px',
-        }}
-      >
-        {/* KPI 1: Total Invoiced */}
-        <div
-          className="kpi-card"
-          style={{
-            padding: '18px 20px',
-            borderRadius: '18px',
-            background: 'var(--card-bg, #ffffff)',
-            border: '1px solid var(--border-card, #e2e8f0)',
-            boxShadow: 'var(--card-shadow)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-            <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)' }}>
-              {t('cashIn.kpi.totalInvoiced')}
-            </span>
-            <FileText size={16} style={{ color: 'var(--sky, #0284c7)' }} />
-          </div>
-          <strong style={{ fontSize: '22px', fontWeight: 800, color: 'var(--heading-text)', display: 'block' }}>
-            {formatCurrency(kpis.totalInvoiced, 'EGP', lang)}
-          </strong>
-          <span style={{ fontSize: '11px', color: 'var(--muted-text)', marginTop: '4px', display: 'block' }}>
-            {t('cashIn.kpi.totalInvoicedDesc')}
-          </span>
+      {/* KPI Error Banner */}
+      {kpisError && (
+        <div style={{ padding: '12px 16px', borderRadius: '12px', background: 'rgba(225,29,72,0.07)', border: '1px solid rgba(225,29,72,0.25)', color: 'var(--rose, #e11d48)', marginBottom: '20px', fontSize: '13px' }}>
+          <AlertCircle size={15} style={{ display: 'inline', marginInlineEnd: '6px' }} />
+          {lang === 'ar' ? 'تعذّر تحميل البيانات المالية' : 'Failed to load financial data'}: {kpisError}
         </div>
+      )}
 
-        {/* KPI 2: Total Collected */}
-        <div
-          className="kpi-card"
-          style={{
-            padding: '18px 20px',
-            borderRadius: '18px',
-            background: 'var(--card-bg, #ffffff)',
-            border: '1px solid var(--border-card, #e2e8f0)',
-            boxShadow: 'var(--card-shadow)',
-          }}
-        >
+      {/* KPI Cards Strip */}
+      <div className="kpi-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '14px', marginBottom: '28px' }}>
+        {/* KPI 1: Total Collected */}
+        <div className="kpi-card" style={{ padding: '18px 20px', borderRadius: '18px', background: 'var(--card-bg, #ffffff)', border: '1px solid var(--border-card, #e2e8f0)', boxShadow: 'var(--card-shadow)' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-            <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)' }}>
-              {t('cashIn.kpi.totalCollected')}
-            </span>
+            <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)' }}>{t('cashIn.kpi.totalCollected')}</span>
             <BadgeDollarSign size={16} style={{ color: 'var(--emerald, #10b981)' }} />
           </div>
-          <strong style={{ fontSize: '22px', fontWeight: 800, color: 'var(--emerald, #10b981)', display: 'block' }}>
-            {formatCurrency(kpis.totalCollected, 'EGP', lang)}
-          </strong>
-          <span style={{ fontSize: '11px', color: 'var(--muted-text)', marginTop: '4px', display: 'block' }}>
-            {t('cashIn.kpi.totalCollectedDesc')}
-          </span>
+          {renderKpiValue(kpis.total_collected, kpisLoading, 'var(--emerald, #10b981)')}
+          <span style={{ fontSize: '11px', color: 'var(--muted-text)', marginTop: '4px', display: 'block' }}>{kpis.receipt_count} {lang === 'ar' ? 'إيصال' : 'receipts'}</span>
         </div>
 
-        {/* KPI 3: Outstanding Balance */}
-        <div
-          className="kpi-card"
-          style={{
-            padding: '18px 20px',
-            borderRadius: '18px',
-            background: 'var(--card-bg, #ffffff)',
-            border: '1px solid var(--border-card, #e2e8f0)',
-            boxShadow: 'var(--card-shadow)',
-          }}
-        >
+        {/* KPI 2: Outstanding Receivables */}
+        <div className="kpi-card" style={{ padding: '18px 20px', borderRadius: '18px', background: 'var(--card-bg, #ffffff)', border: '1px solid var(--border-card, #e2e8f0)', boxShadow: 'var(--card-shadow)' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-            <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)' }}>
-              {t('cashIn.kpi.outstandingBalance')}
-            </span>
+            <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)' }}>{t('cashIn.kpi.outstandingBalance')}</span>
             <Building size={16} style={{ color: 'var(--navy, #1B3554)' }} />
           </div>
-          <strong style={{ fontSize: '22px', fontWeight: 800, color: 'var(--navy, #1B3554)', display: 'block' }}>
-            {formatCurrency(kpis.outstandingBalance, 'EGP', lang)}
-          </strong>
-          <span style={{ fontSize: '11px', color: 'var(--muted-text)', marginTop: '4px', display: 'block' }}>
-            {t('cashIn.kpi.outstandingBalanceDesc')}
-          </span>
+          {renderKpiValue(kpis.outstanding_receivables, kpisLoading, 'var(--navy, #1B3554)')}
+          <span style={{ fontSize: '11px', color: 'var(--muted-text)', marginTop: '4px', display: 'block' }}>{t('cashIn.kpi.outstandingBalanceDesc')}</span>
         </div>
 
-        {/* KPI 4: Overdue Amount */}
-        <div
-          className="kpi-card"
-          style={{
-            padding: '18px 20px',
-            borderRadius: '18px',
-            background: kpis.overdueAmount > 0 ? 'rgba(225, 29, 72, 0.03)' : 'var(--card-bg, #ffffff)',
-            border: kpis.overdueAmount > 0 ? '1.5px solid rgba(225, 29, 72, 0.3)' : '1px solid var(--border-card, #e2e8f0)',
-            boxShadow: 'var(--card-shadow)',
-          }}
-        >
+        {/* KPI 3: Overdue */}
+        <div className="kpi-card" style={{ padding: '18px 20px', borderRadius: '18px', background: Number(kpis.overdue_receivables) > 0 ? 'rgba(225, 29, 72, 0.03)' : 'var(--card-bg, #ffffff)', border: Number(kpis.overdue_receivables) > 0 ? '1.5px solid rgba(225, 29, 72, 0.3)' : '1px solid var(--border-card, #e2e8f0)', boxShadow: 'var(--card-shadow)' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-            <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)' }}>
-              {t('cashIn.kpi.overdueAmount')}
-            </span>
+            <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)' }}>{t('cashIn.kpi.overdueAmount')}</span>
             <AlertCircle size={16} style={{ color: 'var(--rose, #e11d48)' }} />
           </div>
-          <strong style={{ fontSize: '22px', fontWeight: 800, color: 'var(--rose, #e11d48)', display: 'block' }}>
-            {formatCurrency(kpis.overdueAmount, 'EGP', lang)}
-          </strong>
-          <span style={{ fontSize: '11px', color: 'var(--muted-text)', marginTop: '4px', display: 'block' }}>
-            {t('cashIn.kpi.overdueAmountDesc')}
-          </span>
+          {renderKpiValue(kpis.overdue_receivables, kpisLoading, 'var(--rose, #e11d48)')}
+          <span style={{ fontSize: '11px', color: 'var(--muted-text)', marginTop: '4px', display: 'block' }}>{t('cashIn.kpi.overdueAmountDesc')}</span>
         </div>
 
-        {/* KPI 5: Collections This Month & Target */}
-        <div
-          className="kpi-card"
-          style={{
-            padding: '18px 20px',
-            borderRadius: '18px',
-            background: 'var(--card-bg, #ffffff)',
-            border: '1px solid var(--border-card, #e2e8f0)',
-            boxShadow: 'var(--card-shadow)',
-          }}
-        >
+        {/* KPI 4: Collection Rate */}
+        <div className="kpi-card" style={{ padding: '18px 20px', borderRadius: '18px', background: 'var(--card-bg, #ffffff)', border: '1px solid var(--border-card, #e2e8f0)', boxShadow: 'var(--card-shadow)' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-            <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)' }}>
-              {t('cashIn.kpi.collectionsThisMonth')}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setNewTargetValue(String(collectionTarget.monthlyTarget))
-                setIsTargetModalOpen(true)
-              }}
-              title={lang === 'ar' ? 'تعديل الهدف الشهري' : 'Edit Monthly Target'}
-              style={{
-                border: 0,
-                background: 'rgba(2, 132, 199, 0.08)',
-                color: 'var(--sky, #0284c7)',
-                cursor: 'pointer',
-                fontSize: '11px',
-                fontWeight: 600,
-                padding: '3px 8px',
-                borderRadius: '6px',
-              }}
-            >
-              {lang === 'ar' ? 'تحديد الهدف' : 'Set Target'}
-            </button>
+            <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)' }}>{lang === 'ar' ? 'معدل التحصيل' : 'Collection Rate'}</span>
+            <FileText size={16} style={{ color: 'var(--sky, #0284c7)' }} />
           </div>
-          <strong style={{ fontSize: '22px', fontWeight: 800, color: 'var(--sky, #0284c7)', display: 'block' }}>
-            {formatCurrency(kpis.collectionsThisMonth, 'EGP', lang)}
-          </strong>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '6px', fontSize: '11.5px' }}>
-            <span style={{ color: 'var(--muted-text)' }}>
-              {lang === 'ar' ? 'الهدف:' : 'Target:'} {formatCurrency(collectionTarget.monthlyTarget, 'EGP', lang)}
-            </span>
-            <span style={{ fontWeight: 700, color: kpis.collectionsThisMonth >= collectionTarget.monthlyTarget ? 'var(--emerald, #10b981)' : 'var(--sky, #0284c7)' }}>
-              {Math.min(100, Math.round((kpis.collectionsThisMonth / (collectionTarget.monthlyTarget || 1)) * 100))}%
-            </span>
-          </div>
+          {kpisLoading
+            ? <span style={{ color: 'var(--muted-text)', fontSize: '16px' }}>—</span>
+            : <strong style={{ fontSize: '22px', fontWeight: 800, color: 'var(--sky, #0284c7)', display: 'block' }}>{Number(kpis.collection_rate).toFixed(1)}%</strong>
+          }
+          <span style={{ fontSize: '11px', color: 'var(--muted-text)', marginTop: '4px', display: 'block' }}>
+            {lang === 'ar' ? 'المحصّل ÷ إجمالي الفواتير' : 'Collected ÷ Total Invoiced'}
+          </span>
         </div>
       </div>
 
-      {/* Tabs Navigation (Outstanding Invoices, Customer Statement, Overdue Collections) */}
-      <div
-        style={{
-          display: 'flex',
-          gap: '8px',
-          borderBottom: '1px solid var(--border-card, #e2e8f0)',
-          marginBottom: '20px',
-          overflowX: 'auto',
-        }}
-      >
-        <button
-          type="button"
-          onClick={() => setActiveTab('outstanding')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '10px 18px',
-            border: 0,
-            borderBottom: activeTab === 'outstanding' ? '2.5px solid var(--sky, #0284c7)' : '2.5px solid transparent',
-            background: 'transparent',
-            color: activeTab === 'outstanding' ? 'var(--sky, #0284c7)' : 'var(--muted-text)',
-            fontWeight: activeTab === 'outstanding' ? 700 : 500,
-            fontSize: '13.5px',
-            cursor: 'pointer',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          <FileText size={16} />
-          <span>{t('cashIn.tabs.outstanding')}</span>
-          <span
-            style={{
-              padding: '2px 7px',
-              borderRadius: '99px',
-              fontSize: '11px',
-              background: activeTab === 'outstanding' ? 'rgba(2, 132, 199, 0.12)' : 'var(--mist, #f1f5f9)',
-              color: activeTab === 'outstanding' ? 'var(--sky, #0284c7)' : 'var(--muted-text)',
-            }}
-          >
-            {outstandingCount}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('statement')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '10px 18px',
-            border: 0,
-            borderBottom: activeTab === 'statement' ? '2.5px solid var(--sky, #0284c7)' : '2.5px solid transparent',
-            background: 'transparent',
-            color: activeTab === 'statement' ? 'var(--sky, #0284c7)' : 'var(--muted-text)',
-            fontWeight: activeTab === 'statement' ? 700 : 500,
-            fontSize: '13.5px',
-            cursor: 'pointer',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          <Building size={16} />
-          <span>{t('cashIn.tabs.statement')}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('overdue')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '10px 18px',
-            border: 0,
-            borderBottom: activeTab === 'overdue' ? '2.5px solid var(--rose, #e11d48)' : '2.5px solid transparent',
-            background: 'transparent',
-            color: activeTab === 'overdue' ? 'var(--rose, #e11d48)' : 'var(--muted-text)',
-            fontWeight: activeTab === 'overdue' ? 700 : 500,
-            fontSize: '13.5px',
-            cursor: 'pointer',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          <AlertCircle size={16} />
-          <span>{t('cashIn.tabs.overdue')}</span>
-          {overdueCount > 0 && (
-            <span
-              style={{
-                padding: '2px 7px',
-                borderRadius: '99px',
-                fontSize: '11px',
-                background: 'rgba(225, 29, 72, 0.12)',
-                color: 'var(--rose, #e11d48)',
-                fontWeight: 700,
-              }}
+      {/* Tabs Navigation */}
+      <div style={{ display: 'flex', gap: '8px', borderBottom: '1px solid var(--border-card, #e2e8f0)', marginBottom: '20px', overflowX: 'auto' }}>
+        {(['outstanding', 'statement', 'overdue', 'receipts'] as const).map((tab) => {
+          const isActive = activeTab === tab
+          const isOverdue = tab === 'overdue'
+          const color = isOverdue ? 'var(--rose, #e11d48)' : 'var(--sky, #0284c7)'
+          const labels: Record<string, string> = {
+            outstanding: t('cashIn.tabs.outstanding'),
+            statement: t('cashIn.tabs.statement'),
+            overdue: t('cashIn.tabs.overdue'),
+            receipts: lang === 'ar' ? 'الإيصالات' : 'Receipts',
+          }
+          const badge = tab === 'outstanding' ? outstandingCount : tab === 'overdue' ? overdueCount : tab === 'receipts' ? receiptsTotal : 0
+          return (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => setActiveTab(tab)}
+              style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 18px', border: 0, borderBottom: isActive ? `2.5px solid ${color}` : '2.5px solid transparent', background: 'transparent', color: isActive ? color : 'var(--muted-text)', fontWeight: isActive ? 700 : 500, fontSize: '13.5px', cursor: 'pointer', whiteSpace: 'nowrap' }}
             >
-              {overdueCount}
-            </span>
-          )}
-        </button>
+              {tab === 'outstanding' && <FileText size={16} />}
+              {tab === 'statement' && <Building size={16} />}
+              {tab === 'overdue' && <AlertCircle size={16} />}
+              {tab === 'receipts' && <BadgeDollarSign size={16} />}
+              <span>{labels[tab]}</span>
+              {badge > 0 && (
+                <span style={{ padding: '2px 7px', borderRadius: '99px', fontSize: '11px', background: isOverdue ? 'rgba(225,29,72,0.12)' : 'rgba(2,132,199,0.12)', color: isActive ? color : 'var(--muted-text)', fontWeight: 700 }}>
+                  {badge}
+                </span>
+              )}
+            </button>
+          )
+        })}
       </div>
 
-      {/* Invoice Search Bar for Outstanding & Overdue tabs */}
-      {(activeTab === 'outstanding' || activeTab === 'overdue') && (
+      {/* Search Bar */}
+      {(activeTab === 'outstanding' || activeTab === 'overdue' || activeTab === 'receipts') && (
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '20px' }}>
           <div style={{ position: 'relative', flex: '1 1 260px', maxWidth: '420px' }}>
-            <Search
-              size={16}
-              style={{
-                position: 'absolute',
-                top: '50%',
-                transform: 'translateY(-50%)',
-                insetInlineStart: '14px',
-                color: 'var(--muted-text)',
-                pointerEvents: 'none',
-              }}
-            />
+            <Search size={16} style={{ position: 'absolute', top: '50%', transform: 'translateY(-50%)', insetInlineStart: '14px', color: 'var(--muted-text)', pointerEvents: 'none' }} />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={lang === 'ar' ? 'البحث برقم الفاتورة أو العميل أو المندوب...' : 'Search by invoice #, customer, or rep...'}
-              style={{
-                width: '100%',
-                height: '40px',
-                paddingInlineStart: '38px',
-                paddingInlineEnd: searchQuery ? '36px' : '14px',
-                borderRadius: '12px',
-                border: '1px solid var(--border-input, #cbd5e1)',
-                background: 'var(--card-bg, #ffffff)',
-                color: 'var(--heading-text)',
-                fontSize: '13.5px',
-              }}
+              placeholder={lang === 'ar' ? 'البحث...' : 'Search by invoice #, distributor...'}
+              style={{ width: '100%', height: '40px', paddingInlineStart: '38px', paddingInlineEnd: searchQuery ? '36px' : '14px', borderRadius: '12px', border: '1px solid var(--border-input, #cbd5e1)', background: 'var(--card-bg, #ffffff)', color: 'var(--heading-text)', fontSize: '13.5px' }}
             />
             {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                style={{
-                  position: 'absolute',
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  insetInlineEnd: '10px',
-                  border: 0,
-                  background: 'transparent',
-                  color: 'var(--muted-text)',
-                  cursor: 'pointer',
-                  padding: '4px',
-                  borderRadius: '6px',
-                  display: 'grid',
-                  placeItems: 'center',
-                }}
-              >
+              <button type="button" onClick={() => setSearchQuery('')} style={{ position: 'absolute', top: '50%', transform: 'translateY(-50%)', insetInlineEnd: '10px', border: 0, background: 'transparent', color: 'var(--muted-text)', cursor: 'pointer', padding: '4px', borderRadius: '6px', display: 'grid', placeItems: 'center' }}>
                 <X size={14} />
               </button>
             )}
@@ -525,113 +315,90 @@ export default function CashInPage({
         </div>
       )}
 
-      {/* Tab 1: Outstanding Invoices */}
+      {/* Tab Content */}
       {activeTab === 'outstanding' && (
         <OutstandingInvoicesView
-          invoices={invoices}
-          payments={payments}
-          onCollectInvoice={handleOpenCollectForInvoice}
+          distributorSummary={distributorSummary}
+          loading={receiptsLoading}
+          onCollect={handleOpenCollectForDistributor}
           searchQuery={searchQuery}
-          role={role === 'admin' ? 'admin' : 'rep'}
-          currentUserName={currentUserName}
         />
       )}
 
-      {/* Tab 2: Customer Statement */}
       {activeTab === 'statement' && (
         <CustomerStatementView
-          invoices={invoices}
-          payments={payments}
-          availableCustomers={availableCustomers}
-          initialCustomerId={preselectedCustomerId}
-          onCollectPayment={handleOpenCollectForCustomer}
+          receipts={receipts}
+          distributorSummary={distributorSummary}
+          onCollectPayment={handleOpenCollectForDistributor}
         />
       )}
 
-      {/* Tab 3: Overdue Collections */}
       {activeTab === 'overdue' && (
         <OverdueCollectionsView
-          invoices={invoices}
-          payments={payments}
-          onCollectInvoice={handleOpenCollectForInvoice}
+          distributorSummary={distributorSummary}
+          loading={receiptsLoading}
+          onCollect={handleOpenCollectForDistributor}
           searchQuery={searchQuery}
-          role={role === 'admin' ? 'admin' : 'rep'}
-          currentUserName={currentUserName}
         />
+      )}
+
+      {activeTab === 'receipts' && (
+        <div>
+          {receiptsError && (
+            <div style={{ padding: '12px 16px', borderRadius: '12px', background: 'rgba(225,29,72,0.07)', border: '1px solid rgba(225,29,72,0.25)', color: 'var(--rose,#e11d48)', marginBottom: '16px', fontSize: '13px' }}>
+              <AlertCircle size={15} style={{ display: 'inline', marginInlineEnd: '6px' }} />
+              {lang === 'ar' ? 'خطأ في تحميل الإيصالات' : 'Error loading receipts'}: {receiptsError}
+            </div>
+          )}
+          {!receiptsLoading && receipts.length === 0 && !receiptsError && (
+            <div style={{ textAlign: 'center', padding: '64px 24px', color: 'var(--muted-text)' }}>
+              <BadgeDollarSign size={48} style={{ opacity: 0.3, marginBottom: '16px' }} />
+              <p style={{ fontSize: '15px', fontWeight: 600 }}>{lang === 'ar' ? 'لا توجد إيصالات بعد' : 'No receipts yet'}</p>
+              <p style={{ fontSize: '13px', marginTop: '6px' }}>{lang === 'ar' ? 'سيظهر سجل التحصيلات الحقيقية هنا' : 'Real cash receipts will appear here once recorded'}</p>
+            </div>
+          )}
+          {receipts.filter(r => !searchQuery || r.receipt_number.toLowerCase().includes(searchQuery.toLowerCase()) || (r.distributor_name || '').toLowerCase().includes(searchQuery.toLowerCase())).map(receipt => (
+            <div key={receipt.id} style={{ padding: '16px 20px', borderRadius: '14px', background: 'var(--card-bg, #ffffff)', border: '1px solid var(--border-card, #e2e8f0)', marginBottom: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: '14px', color: 'var(--heading-text)' }}>{receipt.receipt_number}</div>
+                <div style={{ fontSize: '12px', color: 'var(--muted-text)', marginTop: '2px' }}>{receipt.distributor_name} · {receipt.receipt_date}</div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+                <span style={{ fontWeight: 800, fontSize: '15px', color: receipt.status === 'voided' ? 'var(--muted-text)' : 'var(--emerald, #10b981)', textDecoration: receipt.status === 'voided' ? 'line-through' : 'none' }}>
+                  {formatCurrency(Number(receipt.amount), 'EGP', lang)}
+                </span>
+                <span style={{ padding: '3px 10px', borderRadius: '999px', fontSize: '11px', fontWeight: 700, background: receipt.status === 'voided' ? 'rgba(100,116,139,0.12)' : 'rgba(16,185,129,0.12)', color: receipt.status === 'voided' ? 'var(--muted-text)' : 'var(--emerald, #10b981)' }}>
+                  {receipt.status === 'voided' ? (lang === 'ar' ? 'ملغى' : 'Voided') : (lang === 'ar' ? 'مؤكد' : 'Confirmed')}
+                </span>
+                {receipt.status === 'confirmed' && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const reason = window.prompt(lang === 'ar' ? 'سبب الإلغاء (إلزامي)' : 'Void reason (required)')
+                      if (reason && reason.trim().length >= 3) {
+                        await handleVoidReceipt(receipt.id, reason.trim())
+                      }
+                    }}
+                    style={{ padding: '5px 12px', borderRadius: '8px', border: '1px solid rgba(225,29,72,0.4)', background: 'transparent', color: 'var(--rose,#e11d48)', fontSize: '12px', cursor: 'pointer', fontWeight: 600 }}
+                  >
+                    {lang === 'ar' ? 'إلغاء' : 'Void'}
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
       )}
 
       {/* Record Collection Drawer */}
       <RecordCollectionDrawer
         isOpen={isRecordDrawerOpen}
-        onClose={() => {
-          setIsRecordDrawerOpen(false)
-          setPreselectedCustomerId(null)
-        }}
-        onSave={handleRecordPayment}
-        invoices={invoices}
-        allPayments={payments}
-        availableCustomers={availableCustomers}
-        currentUserName={currentUserName}
-        role={role === 'admin' ? 'admin' : 'rep'}
-        preselectedCustomerId={preselectedCustomerId}
+        onClose={() => { setIsRecordDrawerOpen(false); setPreselectedDistributorId(null) }}
+        onReceiptCreated={handleReceiptCreated}
+        preselectedDistributorId={preselectedDistributorId}
+        lang={lang}
       />
 
-      {/* Set Monthly Collection Target Modal */}
-      <Modal isOpen={isTargetModalOpen} onClose={() => setIsTargetModalOpen(false)}>
-        <div style={{ padding: '24px' }}>
-          <h3 style={{ margin: '0 0 8px', fontSize: '16px', fontWeight: 700 }}>
-            {lang === 'ar' ? 'تحديد هدف التحصيل الشهري' : 'Set Monthly Collection Target'}
-          </h3>
-          <p style={{ margin: '0 0 16px', fontSize: '13px', color: 'var(--muted-text)' }}>
-            {lang === 'ar'
-              ? 'أدخل القيمة المستهدفة لتحصيلات هذا الشهر لمتابعة نسبة الإنجاز والتقارير المالية.'
-              : 'Specify the monthly collection target to track team performance and financial velocity.'}
-          </p>
-          <div style={{ marginBottom: '16px' }}>
-            <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '6px' }}>
-              {lang === 'ar' ? 'قيمة الهدف (ج.م)' : 'Target Amount (EGP)'}
-            </label>
-            <input
-              type="number"
-              min="1000"
-              step="1000"
-              value={newTargetValue}
-              onChange={(e) => setNewTargetValue(e.target.value)}
-              style={{
-                width: '100%',
-                height: '42px',
-                padding: '0 12px',
-                borderRadius: '10px',
-                border: '1.5px solid var(--sky, #0284c7)',
-                fontSize: '14px',
-                fontWeight: 700,
-                color: 'var(--heading-text)',
-                background: 'var(--surface-raised, #ffffff)',
-              }}
-            />
-          </div>
-          <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
-            <Button variant="secondary" onClick={() => setIsTargetModalOpen(false)}>
-              {t('common.cancel')}
-            </Button>
-            <Button
-              variant="primary"
-              onClick={() => {
-                const val = parseFloat(newTargetValue)
-                if (!isNaN(val) && val > 0) {
-                  updateCollectionTarget(val, currentUserName)
-                  showToast(lang === 'ar' ? 'تم تحديث هدف التحصيل بنجاح' : 'Monthly collection target updated')
-                  setIsTargetModalOpen(false)
-                }
-              }}
-            >
-              {lang === 'ar' ? 'حفظ الهدف' : 'Save Target'}
-            </Button>
-          </div>
-        </div>
-      </Modal>
-
-      {/* Toast Notification */}
       {toastMessage && <Toast message={toastMessage} />}
     </section>
   )

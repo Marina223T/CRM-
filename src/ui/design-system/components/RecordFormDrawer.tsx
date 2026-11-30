@@ -4,6 +4,8 @@ import { Button } from './Button'
 import { Avatar } from './Avatar'
 import { FieldError } from './FieldError'
 import { addCustomer, validateCustomerClassification } from '@/data/mock/customers'
+import { crmService } from '@/lib/crm/crm-service'
+import { productService, type ProductCategoryItem } from '@/lib/products/product-service'
 import { addProduct } from '@/lib/productService'
 import { useT } from '@/lib/i18n'
 import { EGYPT_REGIONS } from '@/data/regions'
@@ -132,6 +134,20 @@ export function RecordFormDrawer({
   const [priceTouched, setPriceTouched] = useState(false)
   const [priceError, setPriceError] = useState<string | null>(null)
   const [genericError, setGenericError] = useState<string | null>(null)
+  const [dbCategories, setDbCategories] = useState<ProductCategoryItem[]>([])
+
+  useEffect(() => {
+    if (isProduct) {
+      productService.fetchCategories({ activeOnly: true })
+        .then((cats) => {
+          setDbCategories(cats)
+          if (cats.length > 0 && prodCategory === 'Cardiovascular' && !cats.some((c) => c.name === 'Cardiovascular')) {
+            setProdCategory(cats[0].name)
+          }
+        })
+        .catch((e) => console.warn('Could not load categories:', e))
+    }
+  }, [isProduct])
 
   useEffect(() => {
     if (role === 'rep' && initialRep) {
@@ -184,7 +200,7 @@ export function RecordFormDrawer({
     return true
   }
 
-  const handleSave = () => {
+  const handleSave = async () => {
     setGenericError(null)
 
     if (isDoctor) {
@@ -216,6 +232,18 @@ export function RecordFormDrawer({
       }
 
       addCustomer(newCustomer)
+
+      try {
+        await crmService.createHcp({
+          full_name: docName.trim(),
+          classification: docClassification as any,
+          region: docRegion,
+          phone: docPhone.trim() || undefined,
+        })
+      } catch (err) {
+        console.warn('Backend HCP create sync error:', err)
+      }
+
       onSave(`Doctor ${newCustomer.name} added successfully`)
       return
     }
@@ -240,6 +268,24 @@ export function RecordFormDrawer({
           role,
           userName: currentUser?.name || 'Admin',
         })
+
+        // Also persist directly to real PostgreSQL backend
+        try {
+          const autoCode = `PRD-${Date.now().toString().slice(-4)}`
+          const matchedCategory = dbCategories.find(
+            (c) => c.name.toLowerCase() === prodCategory.toLowerCase() || c.id === prodCategory
+          )
+          await productService.createProduct({
+            code: autoCode,
+            name: prodName.trim(),
+            category_id: matchedCategory?.id,
+            standard_pack: prodStandardPack.trim() || 'Standard pack',
+            price: Number(prodPrice),
+          })
+        } catch (backendErr) {
+          console.warn('Backend product creation warning:', backendErr)
+        }
+
         onSave(`Product ${prodName.trim()} added successfully`)
       } catch (err: any) {
         setGenericError(err.message || 'Failed to add product')
@@ -280,6 +326,21 @@ export function RecordFormDrawer({
       }
 
       addCustomer(newPharmacy)
+
+      try {
+        await crmService.createHco({
+          name: pharmacyName.trim(),
+          name_ar: pharmacyNameAr.trim() || undefined,
+          hco_type: 'pharmacy',
+          classification: pharmacyClassification as any,
+          region: pharmacyRegion,
+          address: pharmacyAddress.trim() || undefined,
+          phone: pharmacyPhone.trim() || undefined,
+        })
+      } catch (err) {
+        console.warn('Backend HCO create sync error:', err)
+      }
+
       onSave(`Pharmacy ${newPharmacy.name} added successfully`)
       return
     }
@@ -583,12 +644,22 @@ export function RecordFormDrawer({
             <label>
               Category
               <select value={prodCategory} onChange={(e) => setProdCategory(e.target.value)}>
-                <option>Cardiovascular</option>
-                <option>Neurology</option>
-                <option>Pediatrics</option>
-                <option>Gastroenterology</option>
-                <option>Pulmonology</option>
-                <option>Antibiotics</option>
+                {dbCategories.length > 0 ? (
+                  dbCategories.map((c) => (
+                    <option key={c.id} value={c.name}>
+                      {lang === 'ar' && c.name_ar ? c.name_ar : c.name}
+                    </option>
+                  ))
+                ) : (
+                  <>
+                    <option>Cardiovascular</option>
+                    <option>Neurology</option>
+                    <option>Pediatrics</option>
+                    <option>Gastroenterology</option>
+                    <option>Pulmonology</option>
+                    <option>Antibiotics</option>
+                  </>
+                )}
               </select>
             </label>
             <label>

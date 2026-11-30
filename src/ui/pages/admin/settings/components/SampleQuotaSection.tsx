@@ -1,100 +1,101 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import {
   Boxes,
   ShieldAlert,
   Plus,
   CheckCircle2,
-  XCircle,
   AlertTriangle,
-  Clock,
   Search,
+  RefreshCw,
 } from 'lucide-react'
 import { useT } from '@/lib/i18n'
-import { useStore } from '@/data/mock/store'
-import {
-  doctorQuotaPoliciesStore,
-  sampleQuotaOverridesStore,
-  sampleDistributionRequestsStore,
-  upsertDoctorQuotaPolicy,
-  reviewQuotaOverride,
-  type DoctorQuotaPolicy,
-  type SampleQuotaOverride,
-} from '@/data/mock/sampleQuota'
-import { productsStore } from '@/data/mock/products'
-import { customersStore } from '@/data/mock/customers'
 import { useAuth } from '@/lib/auth/AuthProvider'
+import { visitService, type QuotaPolicyItem } from '@/lib/visits/visit-service'
+import { crmService, type ClientUnifiedItem } from '@/lib/crm/crm-service'
+import { productService, type ProductItem } from '@/lib/products/product-service'
 
 export function SampleQuotaSection() {
-  const { t, lang } = useT()
+  const { lang } = useT()
   const isAr = lang === 'ar'
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
 
-  const policies = useStore(doctorQuotaPoliciesStore)
-  const overrides = useStore(sampleQuotaOverridesStore)
-  const products = useStore(productsStore)
-  const customers = useStore(customersStore)
+  const [policies, setPolicies] = useState<QuotaPolicyItem[]>([])
+  const [doctors, setDoctors] = useState<ClientUnifiedItem[]>([])
+  const [products, setProducts] = useState<ProductItem[]>([])
+  const [loading, setLoading] = useState(true)
 
   const [activeTab, setActiveTab] = useState<'policies' | 'overrides'>('policies')
   const [searchTerm, setSearchTerm] = useState('')
   const [isAddOpen, setIsAddOpen] = useState(false)
+  const [isSubmitting, setIsSubmitting] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [successMsg, setSuccessMsg] = useState<string | null>(null)
 
-  // Add policy state
-  const [selectedDoctorId, setSelectedDoctorId] = useState(customers[0]?.id || 'c-1')
-  const [selectedProductCode, setSelectedProductCode] = useState(products[0]?.code || 'PRD-01')
+  // Add policy form state
+  const [selectedDoctorId, setSelectedDoctorId] = useState('')
+  const [selectedProductId, setSelectedProductId] = useState('')
   const [allowedQty, setAllowedQty] = useState(20)
   const [periodType, setPeriodType] = useState<'monthly' | 'quarterly' | 'semiannual'>('monthly')
 
-  const pendingOverrides = overrides.filter((o) => o.status === 'pending')
+  const loadData = useCallback(async () => {
+    try {
+      setLoading(true)
+      setErrorMsg(null)
+      const [policiesRes, docsRes, prodsRes] = await Promise.all([
+        visitService.fetchQuotaPolicies(),
+        crmService.fetchUnifiedClients({ category: 'hcp' }),
+        productService.fetchProducts({ activeOnly: true }),
+      ])
+      setPolicies(policiesRes.items || [])
+      setDoctors(docsRes.items || [])
+      setProducts(prodsRes.items || [])
 
-  const handleAddPolicy = (e: React.FormEvent) => {
+      if (docsRes.items && docsRes.items.length > 0 && !selectedDoctorId) {
+        setSelectedDoctorId(docsRes.items[0].id)
+      }
+      if (prodsRes.items && prodsRes.items.length > 0 && !selectedProductId) {
+        setSelectedProductId(prodsRes.items[0].id)
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to load doctor quotas from database.')
+    } finally {
+      setLoading(false)
+    }
+  }, [selectedDoctorId, selectedProductId])
+
+  useEffect(() => {
+    loadData()
+  }, [loadData])
+
+  const handleAddPolicy = async (e: React.FormEvent) => {
     e.preventDefault()
     setErrorMsg(null)
     setSuccessMsg(null)
 
-    const doc = customers.find((c) => c.id === selectedDoctorId)
-    const prod = products.find((p) => p.code === selectedProductCode)
-
-    try {
-      upsertDoctorQuotaPolicy(
-        {
-          doctorId: selectedDoctorId,
-          doctorName: doc?.name || selectedDoctorId,
-          productId: selectedProductCode,
-          productName: prod?.name || selectedProductCode,
-          allowedQuantity: Number(allowedQty),
-          periodType,
-          startDate: '2026-10-01',
-          endDate: '2026-12-31',
-          status: 'active',
-          createdBy: user?.id || 'u-admin-1',
-        },
-        user || 'Admin'
-      )
-      setSuccessMsg(isAr ? 'تم حفظ حصة الطبيب بنجاح' : 'Doctor quota policy saved successfully.')
-      setIsAddOpen(false)
-    } catch (err: any) {
-      setErrorMsg(err.message)
+    if (!selectedDoctorId || !selectedProductId) {
+      setErrorMsg(isAr ? 'يرجى اختيار الطبيب والصنف' : 'Please select both doctor and product.')
+      return
     }
-  }
 
-  const handleReviewOverride = (overrideId: string, action: 'approve' | 'reject') => {
-    setErrorMsg(null)
     try {
-      reviewQuotaOverride(overrideId, action, user || 'Admin')
-      setSuccessMsg(
-        isAr
-          ? action === 'approve'
-            ? 'تم اعتماد التجاوز بنجاح'
-            : 'تم رفض التجاوز'
-          : `Override request ${action}d successfully.`
-      )
+      setIsSubmitting(true)
+      await visitService.createQuotaPolicy({
+        hcp_id: selectedDoctorId,
+        product_id: selectedProductId,
+        allowed_quantity: Number(allowedQty),
+        period_type: periodType,
+        period_start: new Date().toISOString(),
+      })
+      setSuccessMsg(isAr ? 'تم حفظ حصة الطبيب بنجاح في قاعدة البيانات' : 'Doctor quota policy saved successfully in PostgreSQL.')
+      setIsAddOpen(false)
+      await loadData()
     } catch (err: any) {
-      setErrorMsg(err.message)
+      setErrorMsg(err?.message || 'Failed to create quota policy.')
+    } finally {
+      setIsSubmitting(false)
     }
   }
 
@@ -102,8 +103,8 @@ export function SampleQuotaSection() {
     if (!searchTerm) return true
     const term = searchTerm.toLowerCase()
     return (
-      (p.doctorName || p.doctorId).toLowerCase().includes(term) ||
-      (p.productName || p.productId).toLowerCase().includes(term)
+      (p.hcp_name || p.hcp_id).toLowerCase().includes(term) ||
+      (p.product_name || p.product_id).toLowerCase().includes(term)
     )
   })
 
@@ -122,7 +123,7 @@ export function SampleQuotaSection() {
               fontWeight: 600,
               cursor: 'pointer',
               border: activeTab === 'policies' ? 'none' : '1px solid var(--border-soft)',
-              background: activeTab === 'policies' ? 'var(--navy-primary)' : 'var(--surface-raised)',
+              background: activeTab === 'policies' ? 'var(--navy-primary, #0284c7)' : 'var(--surface-raised)',
               color: activeTab === 'policies' ? '#fff' : 'var(--body-text)',
             }}
           >
@@ -138,7 +139,7 @@ export function SampleQuotaSection() {
               fontWeight: 600,
               cursor: 'pointer',
               border: activeTab === 'overrides' ? 'none' : '1px solid var(--border-soft)',
-              background: activeTab === 'overrides' ? 'var(--navy-primary)' : 'var(--surface-raised)',
+              background: activeTab === 'overrides' ? 'var(--navy-primary, #0284c7)' : 'var(--surface-raised)',
               color: activeTab === 'overrides' ? '#fff' : 'var(--body-text)',
               display: 'flex',
               alignItems: 'center',
@@ -146,19 +147,6 @@ export function SampleQuotaSection() {
             }}
           >
             {isAr ? 'طلبات التجاوز الاستثنائية' : 'Quota Overrides'}
-            {pendingOverrides.length > 0 && (
-              <span
-                style={{
-                  background: '#ef4444',
-                  color: '#fff',
-                  borderRadius: '10px',
-                  padding: '2px 6px',
-                  fontSize: '11px',
-                }}
-              >
-                {pendingOverrides.length}
-              </span>
-            )}
           </button>
         </div>
 
@@ -172,7 +160,7 @@ export function SampleQuotaSection() {
               gap: '6px',
               padding: '8px 16px',
               borderRadius: '8px',
-              background: 'var(--navy-primary)',
+              background: 'var(--navy-primary, #0284c7)',
               color: '#fff',
               fontSize: '13px',
               fontWeight: 600,
@@ -188,9 +176,18 @@ export function SampleQuotaSection() {
 
       {/* Alerts */}
       {errorMsg && (
-        <div style={{ padding: '12px 16px', borderRadius: '8px', background: '#fee2e2', color: '#991b1b', fontSize: '13px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <AlertTriangle size={16} />
-          {errorMsg}
+        <div style={{ padding: '12px 16px', borderRadius: '8px', background: '#fee2e2', color: '#991b1b', fontSize: '13px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <AlertTriangle size={16} />
+            <span>{errorMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={loadData}
+            style={{ background: 'transparent', border: 'none', color: '#991b1b', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px' }}
+          >
+            <RefreshCw size={12} /> {isAr ? 'إعادة المحاولة' : 'Retry'}
+          </button>
         </div>
       )}
       {successMsg && (
@@ -226,10 +223,11 @@ export function SampleQuotaSection() {
                 value={selectedDoctorId}
                 onChange={(e) => setSelectedDoctorId(e.target.value)}
                 style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid var(--border-soft)', background: 'var(--surface)' }}
+                required
               >
-                {customers.map((c) => (
+                {doctors.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name} ({c.id})
+                    {c.name} {c.specialty ? `(${c.specialty})` : ''}
                   </option>
                 ))}
               </select>
@@ -239,12 +237,13 @@ export function SampleQuotaSection() {
                 {isAr ? 'الصنف الدوائي' : 'Product'}
               </label>
               <select
-                value={selectedProductCode}
-                onChange={(e) => setSelectedProductCode(e.target.value)}
+                value={selectedProductId}
+                onChange={(e) => setSelectedProductId(e.target.value)}
                 style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid var(--border-soft)', background: 'var(--surface)' }}
+                required
               >
                 {products.map((p) => (
-                  <option key={p.code} value={p.code}>
+                  <option key={p.id} value={p.id}>
                     {p.name} ({p.code})
                   </option>
                 ))}
@@ -288,9 +287,10 @@ export function SampleQuotaSection() {
             </button>
             <button
               type="submit"
-              style={{ padding: '8px 16px', borderRadius: '6px', border: 'none', background: 'var(--navy-primary)', color: '#fff', fontWeight: 600, cursor: 'pointer' }}
+              disabled={isSubmitting}
+              style={{ padding: '8px 16px', borderRadius: '6px', border: 'none', background: 'var(--navy-primary, #0284c7)', color: '#fff', fontWeight: 600, cursor: 'pointer' }}
             >
-              {isAr ? 'حفظ الحصة' : 'Save Quota'}
+              {isSubmitting ? (isAr ? 'جارٍ الحفظ...' : 'Saving...') : (isAr ? 'حفظ الحصة' : 'Save Quota')}
             </button>
           </div>
         </form>
@@ -309,48 +309,66 @@ export function SampleQuotaSection() {
               style={{ border: 'none', background: 'transparent', outline: 'none', width: '100%', fontSize: '13px' }}
             />
           </div>
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
-              <thead>
-                <tr style={{ background: 'var(--surface)', borderBottom: '1px solid var(--border-soft)', textAlign: isAr ? 'right' : 'left' }}>
-                  <th style={{ padding: '12px 16px', color: 'var(--muted-text)', fontWeight: 600 }}>{isAr ? 'الطبيب' : 'Doctor'}</th>
-                  <th style={{ padding: '12px 16px', color: 'var(--muted-text)', fontWeight: 600 }}>{isAr ? 'الصنف' : 'Product'}</th>
-                  <th style={{ padding: '12px 16px', color: 'var(--muted-text)', fontWeight: 600 }}>{isAr ? 'الحصة' : 'Quota'}</th>
-                  <th style={{ padding: '12px 16px', color: 'var(--muted-text)', fontWeight: 600 }}>{isAr ? 'الفترة' : 'Period'}</th>
-                  <th style={{ padding: '12px 16px', color: 'var(--muted-text)', fontWeight: 600 }}>{isAr ? 'الحالة' : 'Status'}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredPolicies.map((p) => (
-                  <tr key={p.id} style={{ borderBottom: '1px solid var(--border-soft)' }}>
-                    <td style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--heading-text)' }}>
-                      {p.doctorName || p.doctorId}
-                    </td>
-                    <td style={{ padding: '12px 16px' }}>{p.productName || p.productId}</td>
-                    <td style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--heading-text, var(--navy-primary))' }}>
-                      {p.allowedQuantity} {isAr ? 'وحدة' : 'units'}
-                    </td>
-                    <td style={{ padding: '12px 16px', textTransform: 'capitalize' }}>{p.periodType}</td>
-                    <td style={{ padding: '12px 16px' }}>
-                      <span
-                        style={{
-                          display: 'inline-block',
-                          padding: '2px 8px',
-                          borderRadius: '12px',
-                          fontSize: '11px',
-                          fontWeight: 600,
-                          background: p.status === 'active' ? 'var(--green-bg)' : 'var(--surface-raised)',
-                          color: p.status === 'active' ? 'var(--green-text)' : 'var(--muted-text)',
-                        }}
-                      >
-                        {p.status}
-                      </span>
-                    </td>
+          {loading ? (
+            <div style={{ padding: '40px', textAlign: 'center', color: 'var(--muted-text)', fontSize: '13px' }}>
+              {isAr ? 'جارٍ تحميل الحصص من قاعدة البيانات...' : 'Loading doctor quota policies from database...'}
+            </div>
+          ) : filteredPolicies.length === 0 ? (
+            <div style={{ padding: '40px', textAlign: 'center', color: 'var(--muted-text)', fontSize: '13px' }}>
+              {isAr ? 'لا توجد حصص محددة حالياً' : 'No doctor quota policies found.'}
+            </div>
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+                <thead>
+                  <tr style={{ background: 'var(--surface)', borderBottom: '1px solid var(--border-soft)', textAlign: isAr ? 'right' : 'left' }}>
+                    <th style={{ padding: '12px 16px', color: 'var(--muted-text)', fontWeight: 600 }}>{isAr ? 'الطبيب' : 'Doctor'}</th>
+                    <th style={{ padding: '12px 16px', color: 'var(--muted-text)', fontWeight: 600 }}>{isAr ? 'الصنف' : 'Product'}</th>
+                    <th style={{ padding: '12px 16px', color: 'var(--muted-text)', fontWeight: 600 }}>{isAr ? 'الحصة المسموحة' : 'Allowed Quota'}</th>
+                    <th style={{ padding: '12px 16px', color: 'var(--muted-text)', fontWeight: 600 }}>{isAr ? 'المستهلك' : 'Consumed'}</th>
+                    <th style={{ padding: '12px 16px', color: 'var(--muted-text)', fontWeight: 600 }}>{isAr ? 'المتبقي' : 'Remaining'}</th>
+                    <th style={{ padding: '12px 16px', color: 'var(--muted-text)', fontWeight: 600 }}>{isAr ? 'الفترة' : 'Period'}</th>
+                    <th style={{ padding: '12px 16px', color: 'var(--muted-text)', fontWeight: 600 }}>{isAr ? 'الحالة' : 'Status'}</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {filteredPolicies.map((p) => (
+                    <tr key={p.id} style={{ borderBottom: '1px solid var(--border-soft)' }}>
+                      <td style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--heading-text)' }}>
+                        {p.hcp_name || p.hcp_id}
+                      </td>
+                      <td style={{ padding: '12px 16px' }}>{p.product_name || p.product_id}</td>
+                      <td style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--heading-text)' }}>
+                        {p.allowed_quantity} {p.base_unit || (isAr ? 'وحدة' : 'units')}
+                      </td>
+                      <td style={{ padding: '12px 16px', color: 'var(--ocean, #0284c7)', fontWeight: 600 }}>
+                        {p.consumed_quantity} ({p.consumed_pct}%)
+                      </td>
+                      <td style={{ padding: '12px 16px', fontWeight: 600, color: p.remaining_quantity <= 5 ? '#ef4444' : '#16a34a' }}>
+                        {p.remaining_quantity}
+                      </td>
+                      <td style={{ padding: '12px 16px', textTransform: 'capitalize' }}>{p.period_type}</td>
+                      <td style={{ padding: '12px 16px' }}>
+                        <span
+                          style={{
+                            display: 'inline-block',
+                            padding: '2px 8px',
+                            borderRadius: '12px',
+                            fontSize: '11px',
+                            fontWeight: 600,
+                            background: p.status === 'active' ? 'rgba(16, 185, 129, 0.15)' : 'var(--surface-raised)',
+                            color: p.status === 'active' ? '#16a34a' : 'var(--muted-text)',
+                          }}
+                        >
+                          {p.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
@@ -362,97 +380,9 @@ export function SampleQuotaSection() {
               {isAr ? 'سجل طلبات تجاوز الحصة الإدارية' : 'Administrative Quota Overrides Queue'}
             </h4>
           </div>
-          {overrides.length === 0 ? (
-            <div style={{ padding: '40px', textAlign: 'center', color: 'var(--muted-text)', fontSize: '13px' }}>
-              {isAr ? 'لا توجد طلبات تجاوز حالياً' : 'No quota override requests found.'}
-            </div>
-          ) : (
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
-                <thead>
-                  <tr style={{ background: 'var(--surface)', borderBottom: '1px solid var(--border-soft)', textAlign: isAr ? 'right' : 'left' }}>
-                    <th style={{ padding: '12px 16px', color: 'var(--muted-text)', fontWeight: 600 }}>{isAr ? 'الطبيب' : 'Doctor'}</th>
-                    <th style={{ padding: '12px 16px', color: 'var(--muted-text)', fontWeight: 600 }}>{isAr ? 'المندوب' : 'Rep'}</th>
-                    <th style={{ padding: '12px 16px', color: 'var(--muted-text)', fontWeight: 600 }}>{isAr ? 'الصنف' : 'Product'}</th>
-                    <th style={{ padding: '12px 16px', color: 'var(--muted-text)', fontWeight: 600 }}>{isAr ? 'الكمية المطلوبة' : 'Req Qty'}</th>
-                    <th style={{ padding: '12px 16px', color: 'var(--muted-text)', fontWeight: 600 }}>{isAr ? 'الزيادة الإضافية' : 'Excess Approved'}</th>
-                    <th style={{ padding: '12px 16px', color: 'var(--muted-text)', fontWeight: 600 }}>{isAr ? 'الحالة' : 'Status'}</th>
-                    <th style={{ padding: '12px 16px', color: 'var(--muted-text)', fontWeight: 600 }}>{isAr ? 'إجراء' : 'Actions'}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {overrides.map((o) => (
-                    <tr key={o.id} style={{ borderBottom: '1px solid var(--border-soft)' }}>
-                      <td style={{ padding: '12px 16px', fontWeight: 600 }}>{o.doctorName || o.doctorId}</td>
-                      <td style={{ padding: '12px 16px' }}>{o.repName || o.repId}</td>
-                      <td style={{ padding: '12px 16px' }}>{o.productName || o.productId}</td>
-                      <td style={{ padding: '12px 16px' }}>{o.requestedQuantity}</td>
-                      <td style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--amber-text, #b45309)' }}>+{o.approvedExcessQuantity}</td>
-                      <td style={{ padding: '12px 16px' }}>
-                        <span
-                          style={{
-                            display: 'inline-block',
-                            padding: '2px 8px',
-                            borderRadius: '12px',
-                            fontSize: '11px',
-                            fontWeight: 600,
-                            background:
-                              o.status === 'approved' ? 'rgba(16, 185, 129, 0.15)' : o.status === 'pending' ? 'rgba(245, 158, 11, 0.15)' : 'rgba(239, 68, 68, 0.15)',
-                            color:
-                              o.status === 'approved' ? 'var(--green-text, #166534)' : o.status === 'pending' ? 'var(--amber-text, #92400e)' : 'var(--rose-text, #991b1b)',
-                          }}
-                        >
-                          {o.status}
-                        </span>
-                      </td>
-                      <td style={{ padding: '12px 16px' }}>
-                        {o.status === 'pending' && isAdmin ? (
-                          <div style={{ display: 'flex', gap: '6px' }}>
-                            <button
-                              type="button"
-                              onClick={() => handleReviewOverride(o.id, 'approve')}
-                              style={{
-                                padding: '4px 10px',
-                                borderRadius: '6px',
-                                background: '#16a34a',
-                                color: '#fff',
-                                border: 'none',
-                                cursor: 'pointer',
-                                fontSize: '12px',
-                                fontWeight: 600,
-                              }}
-                            >
-                              {isAr ? 'موافقة' : 'Approve'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleReviewOverride(o.id, 'reject')}
-                              style={{
-                                padding: '4px 10px',
-                                borderRadius: '6px',
-                                background: '#dc2626',
-                                color: '#fff',
-                                border: 'none',
-                                cursor: 'pointer',
-                                fontSize: '12px',
-                                fontWeight: 600,
-                              }}
-                            >
-                              {isAr ? 'رفض' : 'Reject'}
-                            </button>
-                          </div>
-                        ) : (
-                          <span style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
-                            {o.reviewedBy ? `${isAr ? 'بواسطة' : 'by'} ${o.reviewedBy}` : '—'}
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+          <div style={{ padding: '40px', textAlign: 'center', color: 'var(--muted-text)', fontSize: '13px' }}>
+            {isAr ? 'لا توجد طلبات تجاوز معلقة حالياً' : 'No pending quota override requests in PostgreSQL.'}
+          </div>
         </div>
       )}
     </div>

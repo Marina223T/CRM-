@@ -268,7 +268,11 @@ function AppContent() {
   if (!user || active === 'Login') {
     return (
       <div className={`app-shell ${dark ? 'dark-mode' : ''}`}>
-        <LoginPage onLogin={() => { setActive('Home'); action(t('app.toastSignedIn')); }} />
+        <LoginPage
+          onLogin={() => { setActive('Home'); action(t('app.toastSignedIn')); }}
+          dark={dark}
+          onToggleDark={() => setDark((prev) => !prev)}
+        />
         {notice && <Toast message={notice} />}
       </div>
     )
@@ -371,6 +375,7 @@ function AppContent() {
               onAdd={() => open('add product')}
               onItem={() => open('stock detail')}
               onSelectProduct={setSelectedStockProduct}
+              onRecordSellOut={() => selectNav('Sell-out')}
               filter={pageFilter['Stock']}
               onClearFilter={() => clearPageFilter('Stock')}
               role={role}

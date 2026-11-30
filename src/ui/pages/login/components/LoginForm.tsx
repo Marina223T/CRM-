@@ -9,6 +9,7 @@ import { DEVELOPMENT_TEST_USERS } from '@/lib/auth/mock-users'
 
 export interface LoginFormProps {
   onLogin: () => void
+  embedded?: boolean
 }
 
 type Screen =
@@ -19,6 +20,8 @@ type Screen =
   | 'forgot-password'
   | 'reset-code'
   | 'reset-success'
+  | 'accept-invitation'
+  | 'invitation-success'
   | 'email-link'
   | 'email-link-sent'
 
@@ -193,13 +196,13 @@ function BackLink({ onClick, label }: { onClick: () => void; label?: string }) {
 }
 
 // ─── Main Component ──────────────────────────────────────
-export function LoginForm({ onLogin }: LoginFormProps) {
+export function LoginForm({ onLogin, embedded = false }: LoginFormProps) {
   const { signIn } = useAuth()
   const [screen, setScreen] = useState<Screen>('login')
 
   // Login state
-  const [email, setEmail] = useState('admin@navigenpharma.net')
-  const [password, setPassword] = useState('Admin123!')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
   const [remember, setRemember] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -232,11 +235,34 @@ export function LoginForm({ onLogin }: LoginFormProps) {
   const [forgotError, setForgotError] = useState<string | null>(null)
 
   // Reset password state
-  const [resetCode, setResetCode] = useState('')
+  const [resetToken, setResetToken] = useState('')
   const [resetNewPw, setResetNewPw] = useState('')
   const [resetConfirm, setResetConfirm] = useState('')
   const [resetLoading, setResetLoading] = useState(false)
   const [resetError, setResetError] = useState<string | null>(null)
+
+  // Invitation acceptance state
+  const [inviteToken, setInviteToken] = useState('')
+  const [inviteName, setInviteName] = useState('')
+  const [invitePassword, setInvitePassword] = useState('')
+  const [inviteConfirm, setInviteConfirm] = useState('')
+  const [inviteLoading, setInviteLoading] = useState(false)
+  const [inviteError, setInviteError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search)
+      const invTok = params.get('invitation') || params.get('invite_token') || params.get('token')
+      const isInviteFlow = params.get('action') === 'invite' || window.location.pathname.includes('/invite')
+      if (invTok && (isInviteFlow || params.has('invitation') || params.has('invite_token'))) {
+        setInviteToken(invTok)
+        setScreen('accept-invitation')
+      } else if (params.get('action') === 'reset' && invTok) {
+        setResetToken(invTok)
+        setScreen('reset-code')
+      }
+    }
+  }, [])
 
   // Email link state
   const [linkEmail, setLinkEmail] = useState('')
@@ -377,12 +403,38 @@ export function LoginForm({ onLogin }: LoginFormProps) {
     setResetLoading(true)
     setResetError(null)
     try {
-      await authService.resetPassword(forgotEmail, resetCode, resetNewPw)
+      await authService.resetPasswordWithToken(resetToken, resetNewPw)
       setScreen('reset-success')
     } catch (err: unknown) {
       setResetError(err instanceof Error ? err.message : 'Reset failed')
     } finally {
       setResetLoading(false)
+    }
+  }
+
+  const handleAcceptInviteSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault()
+    if (!inviteToken.trim()) {
+      setInviteError('Invalid or missing invitation token')
+      return
+    }
+    if (invitePassword.length < 8 || !/[a-zA-Z]/.test(invitePassword) || !/[0-9]/.test(invitePassword)) {
+      setInviteError('Password must be 8+ chars with letters and numbers')
+      return
+    }
+    if (invitePassword !== inviteConfirm) {
+      setInviteError('Passwords do not match')
+      return
+    }
+    setInviteLoading(true)
+    setInviteError(null)
+    try {
+      await authService.acceptInvitation(inviteToken, invitePassword, inviteName)
+      setScreen('invitation-success')
+    } catch (err: unknown) {
+      setInviteError(err instanceof Error ? err.message : 'Failed to accept invitation')
+    } finally {
+      setInviteLoading(false)
     }
   }
 
@@ -435,13 +487,35 @@ export function LoginForm({ onLogin }: LoginFormProps) {
     marginTop: '4px',
   }
 
+  const getContainerProps = (customMax: string = '420px', isCentered: boolean = false) => {
+    if (embedded) {
+      return {
+        style: {
+          width: '100%',
+          maxWidth: customMax,
+          margin: '0 auto',
+          padding: '8px 0',
+          textAlign: (isCentered ? 'center' : undefined) as React.CSSProperties['textAlign'],
+        },
+      }
+    }
+    return {
+      className: 'panel',
+      style: {
+        maxWidth: customMax,
+        margin: '40px auto 0',
+        textAlign: (isCentered ? 'center' : undefined) as React.CSSProperties['textAlign'],
+      },
+    }
+  }
+
   // ─── Screens ────────────────────────────────────────────
 
   // LOGIN + SIGNUP SCREENS — the signup form is wider so its fields can sit
   // in a balanced two-column grid on desktop (single column on mobile).
   if (screen === 'login' || screen === 'signup') {
     return (
-      <div className="panel" style={{ maxWidth: screen === 'signup' ? '600px' : '420px', margin: '40px auto 0' }}>
+      <div {...getContainerProps(screen === 'signup' ? '600px' : '420px')}>
         <SegmentedTabs active={screen} onChange={(v) => { setScreen(v); setError(null); setSignupError(null) }} />
 
         {screen === 'login' ? (
@@ -523,158 +597,103 @@ export function LoginForm({ onLogin }: LoginFormProps) {
               </div>
             </form>
 
-            {/* Development Hierarchy Test Accounts Switcher */}
-            <div
-              style={{
-                marginTop: '20px',
-                padding: '12px',
-                borderRadius: '12px',
-                background: 'var(--input-bg)',
-                fontSize: '11px',
-                color: 'var(--muted-text)',
-                textAlign: 'start',
-                lineHeight: 1.5,
-                border: '1px solid var(--border-soft)',
-              }}
-            >
+            {/* Development helper visible only in non-production development */}
+            {process.env.NODE_ENV === 'development' && (
               <div
                 style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  cursor: 'pointer',
-                  userSelect: 'none',
+                  marginTop: '20px',
+                  padding: '12px',
+                  borderRadius: '12px',
+                  background: 'var(--input-bg)',
+                  fontSize: '11px',
+                  color: 'var(--muted-text)',
+                  textAlign: 'start',
+                  lineHeight: 1.5,
+                  border: '1px solid var(--border-soft)',
                 }}
-                onClick={() => setShowDevAccounts((prev) => !prev)}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <UserCheck size={14} style={{ color: 'var(--accent-primary, #2563eb)' }} />
-                  <strong style={{ color: 'var(--heading-text)', fontSize: '12px' }}>
-                    Quick Login — 9 Hierarchy Test Accounts
-                  </strong>
-                </div>
-                <button
-                  type="button"
+                <div
                   style={{
-                    background: 'none',
-                    border: 'none',
-                    cursor: 'pointer',
-                    color: 'var(--muted-text)',
-                    padding: 0,
                     display: 'flex',
+                    justifyContent: 'space-between',
                     alignItems: 'center',
+                    cursor: 'pointer',
+                    userSelect: 'none',
                   }}
+                  onClick={() => setShowDevAccounts((prev) => !prev)}
                 >
-                  {showDevAccounts ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                </button>
-              </div>
-
-              {showDevAccounts ? (
-                <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  <div style={{ fontSize: '10px', color: 'var(--muted-text)', marginBottom: '4px' }}>
-                    Click any account below to autofill its credentials (Password: <code>Test123!</code>):
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <UserCheck size={14} style={{ color: 'var(--accent-primary, #2563eb)' }} />
+                    <strong style={{ color: 'var(--heading-text)', fontSize: '12px' }}>
+                      Development Quick-Fill
+                    </strong>
                   </div>
-                  {DEVELOPMENT_TEST_USERS.map((u) => (
-                    <button
-                      key={u.id}
-                      type="button"
-                      onClick={() => {
-                        setEmail(u.email)
-                        setPassword('Test123!')
-                        setError(null)
-                      }}
-                      style={{
-                        padding: '6px 10px',
-                        borderRadius: '8px',
-                        border: '1px solid var(--border-soft)',
-                        background: email === u.email ? 'rgba(37, 99, 235, 0.12)' : 'var(--surface)',
-                        color: email === u.email ? 'var(--accent-primary, #2563eb)' : 'var(--heading-text)',
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        cursor: 'pointer',
-                        textAlign: 'start',
-                        fontSize: '11px',
-                        transition: 'all 0.15s ease',
-                      }}
-                    >
-                      <div>
-                        <strong>{u.name}</strong>{' '}
-                        <span style={{ color: 'var(--muted-text)', fontSize: '10px' }}>({u.email})</span>
-                        <div style={{ fontSize: '10px', color: 'var(--muted-text)' }}>
-                          Role: <b>{u.role}</b> {u.businessUnit ? `· BU: ${u.businessUnit}` : ''}
-                        </div>
-                      </div>
-                      <span
-                        style={{
-                          fontSize: '10px',
-                          padding: '2px 6px',
-                          borderRadius: '4px',
-                          background: 'var(--surface-raised, rgba(0,0,0,0.06))',
-                          fontWeight: 600,
-                        }}
-                      >
-                        {u.role === 'admin'
-                          ? 'HQ'
-                          : u.role === 'business_unit_manager'
-                          ? 'BUM'
-                          : u.role === 'first_line_manager'
-                          ? 'FLM'
-                          : u.role === 'marketing_manager'
-                          ? 'MKT'
-                          : 'REP'}
-                      </span>
-                    </button>
-                  ))}
+                  <button
+                    type="button"
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      cursor: 'pointer',
+                      color: 'var(--muted-text)',
+                      padding: 0,
+                      display: 'flex',
+                      alignItems: 'center',
+                    }}
+                  >
+                    {showDevAccounts ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                  </button>
+                </div>
 
-                  <div style={{ borderTop: '1px solid var(--border-soft)', paddingTop: '6px', marginTop: '4px' }}>
-                    <div style={{ fontSize: '10px', color: 'var(--muted-text)' }}>Standard Accounts:</div>
-                    <div style={{ display: 'flex', gap: '4px', marginTop: '4px', flexWrap: 'wrap' }}>
+                {showDevAccounts && (
+                  <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <div style={{ fontSize: '10px', color: 'var(--muted-text)', marginBottom: '4px' }}>
+                      Click any registered user to autofill credentials:
+                    </div>
+                    {DEVELOPMENT_TEST_USERS.map((u) => (
                       <button
+                        key={u.id}
                         type="button"
                         onClick={() => {
-                          setEmail('admin@navigenpharma.net')
+                          setEmail(u.email)
                           setPassword('Admin123!')
                           setError(null)
                         }}
                         style={{
-                          fontSize: '10px',
-                          padding: '3px 8px',
-                          borderRadius: '6px',
+                          padding: '6px 10px',
+                          borderRadius: '8px',
                           border: '1px solid var(--border-soft)',
-                          background: 'var(--surface)',
+                          background: email === u.email ? 'rgba(37, 99, 235, 0.12)' : 'var(--surface)',
+                          color: email === u.email ? 'var(--accent-primary, #2563eb)' : 'var(--heading-text)',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
                           cursor: 'pointer',
+                          textAlign: 'start',
+                          fontSize: '11px',
+                          transition: 'all 0.15s ease',
                         }}
                       >
-                        Alex Morgan (Admin)
+                        <div>
+                          <strong>{u.name}</strong>{' '}
+                          <span style={{ color: 'var(--muted-text)', fontSize: '10px' }}>({u.email})</span>
+                        </div>
+                        <span
+                          style={{
+                            fontSize: '10px',
+                            padding: '2px 6px',
+                            borderRadius: '4px',
+                            background: 'var(--surface-raised, rgba(0,0,0,0.06))',
+                            fontWeight: 600,
+                          }}
+                        >
+                          {u.role}
+                        </span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEmail('ahmed@navigenpharma.net')
-                          setPassword('Rep123!')
-                          setError(null)
-                        }}
-                        style={{
-                          fontSize: '10px',
-                          padding: '3px 8px',
-                          borderRadius: '6px',
-                          border: '1px solid var(--border-soft)',
-                          background: 'var(--surface)',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        Ahmed Samir (Rep)
-                      </button>
-                    </div>
+                    ))}
                   </div>
-                </div>
-              ) : (
-                <div style={{ marginTop: '4px', color: 'var(--muted-text)', fontSize: '10px' }}>
-                  Click to expand test accounts for BUM, FLM, Reps (Cardio & Respiratory) & Marketing.
-                </div>
-              )}
-            </div>
+                )}
+              </div>
+            )}
           </>
         ) : (
           /* SIGNUP SCREEN */
@@ -790,7 +809,7 @@ export function LoginForm({ onLogin }: LoginFormProps) {
   // VERIFY EMAIL SCREEN
   if (screen === 'verify-email') {
     return (
-      <div className="panel" style={{ maxWidth: '420px', margin: '40px auto 0' }}>
+      <div {...getContainerProps('420px')}>
         <BackLink onClick={goToLogin} />
         <div style={{ textAlign: 'center', marginBottom: '20px' }}>
           <div
@@ -810,9 +829,6 @@ export function LoginForm({ onLogin }: LoginFormProps) {
           <h2 style={{ fontSize: '20px', color: 'var(--heading-text)', margin: '0 0 8px' }}>Verify your email</h2>
           <p style={{ fontSize: '13px', color: 'var(--muted-text)', margin: 0 }}>
             We sent a 6-digit code to <strong style={{ color: 'var(--heading-text)' }}>{verifyEmail}</strong>
-          </p>
-          <p style={{ fontSize: '11px', color: 'var(--muted-text)', margin: '4px 0 0' }}>
-            (Mock code: <code style={{ background: 'var(--input-bg)', padding: '2px 6px', borderRadius: '4px' }}>123456</code>)
           </p>
         </div>
         <form onSubmit={handleVerify} className="form-grid" style={{ gridTemplateColumns: '1fr' }}>
@@ -865,7 +881,7 @@ export function LoginForm({ onLogin }: LoginFormProps) {
   // PENDING APPROVAL SCREEN
   if (screen === 'pending-approval') {
     return (
-      <div className="panel" style={{ maxWidth: '420px', margin: '40px auto 0', textAlign: 'center' }}>
+      <div {...getContainerProps('420px', true)}>
         <div
           style={{
             width: '56px',
@@ -894,7 +910,7 @@ export function LoginForm({ onLogin }: LoginFormProps) {
   // FORGOT PASSWORD SCREEN
   if (screen === 'forgot-password') {
     return (
-      <div className="panel" style={{ maxWidth: '420px', margin: '40px auto 0' }}>
+      <div {...getContainerProps('420px')}>
         <BackLink onClick={goToLogin} />
         <div style={{ textAlign: 'center', marginBottom: '20px' }}>
           <div
@@ -938,31 +954,27 @@ export function LoginForm({ onLogin }: LoginFormProps) {
     )
   }
 
-  // RESET CODE SCREEN
+  // RESET CODE / TOKEN SCREEN
   if (screen === 'reset-code') {
     return (
-      <div className="panel" style={{ maxWidth: '420px', margin: '40px auto 0' }}>
+      <div {...getContainerProps('420px')}>
         <BackLink onClick={() => setScreen('forgot-password')} />
         <div style={{ textAlign: 'center', marginBottom: '20px' }}>
-          <h2 style={{ fontSize: '20px', color: 'var(--heading-text)', margin: '0 0 8px' }}>Enter reset code</h2>
+          <h2 style={{ fontSize: '20px', color: 'var(--heading-text)', margin: '0 0 8px' }}>Reset your password</h2>
           <p style={{ fontSize: '13px', color: 'var(--muted-text)', margin: 0 }}>
-            Code sent to <strong style={{ color: 'var(--heading-text)' }}>{forgotEmail}</strong>
-          </p>
-          <p style={{ fontSize: '11px', color: 'var(--muted-text)', margin: '4px 0 0' }}>
-            (Mock code: <code style={{ background: 'var(--input-bg)', padding: '2px 6px', borderRadius: '4px' }}>123456</code>)
+            Enter your reset token sent to <strong style={{ color: 'var(--heading-text)' }}>{forgotEmail}</strong> and your new password.
           </p>
         </div>
         <form onSubmit={handleResetSubmit} className="form-grid" style={{ gridTemplateColumns: '1fr' }}>
           <label>
-            Reset Code
+            Reset Token
             <input
               type="text"
-              value={resetCode}
-              onChange={(e) => setResetCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              value={resetToken}
+              onChange={(e) => setResetToken(e.target.value)}
               disabled={resetLoading}
-              placeholder="000000"
-              maxLength={6}
-              style={{ textAlign: 'center', letterSpacing: '0.3em', fontSize: '20px', fontWeight: 600 }}
+              placeholder="Paste token from reset email"
+              required
             />
           </label>
           <label>
@@ -977,7 +989,7 @@ export function LoginForm({ onLogin }: LoginFormProps) {
 
           {resetError && <FieldError message={resetError} />}
 
-          <Button variant="primary" className="full-button" type="submit" loading={resetLoading} disabled={resetCode.length !== 6}>
+          <Button variant="primary" className="full-button" type="submit" loading={resetLoading} disabled={!resetToken.trim()}>
             Reset password
           </Button>
         </form>
@@ -985,10 +997,106 @@ export function LoginForm({ onLogin }: LoginFormProps) {
     )
   }
 
+  // ACCEPT INVITATION SCREEN
+  if (screen === 'accept-invitation') {
+    return (
+      <div {...getContainerProps('420px')}>
+        <BackLink onClick={goToLogin} />
+        <div style={{ textAlign: 'center', marginBottom: '20px' }}>
+          <div
+            style={{
+              width: '56px',
+              height: '56px',
+              borderRadius: '50%',
+              background: 'var(--ocean-bg, rgba(63,101,147,0.1))',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              marginBottom: '12px',
+            }}
+          >
+            <KeyRound size={24} style={{ color: 'var(--ocean, #3f6593)' }} />
+          </div>
+          <h2 style={{ fontSize: '20px', color: 'var(--heading-text)', margin: '0 0 8px' }}>Accept Employee Invitation</h2>
+          <p style={{ fontSize: '13px', color: 'var(--muted-text)', margin: 0 }}>
+            Set your password to activate your Navigen account.
+          </p>
+        </div>
+        <form onSubmit={handleAcceptInviteSubmit} className="form-grid" style={{ gridTemplateColumns: '1fr' }}>
+          <label>
+            Invitation Token
+            <input
+              type="text"
+              value={inviteToken}
+              onChange={(e) => setInviteToken(e.target.value)}
+              disabled={inviteLoading}
+              placeholder="Paste invitation token"
+              required
+            />
+          </label>
+          <label>
+            Full Name (Optional Update)
+            <input
+              type="text"
+              value={inviteName}
+              onChange={(e) => setInviteName(e.target.value)}
+              disabled={inviteLoading}
+              placeholder="Your full name"
+            />
+          </label>
+          <label>
+            New Password
+            <PasswordInput value={invitePassword} onChange={setInvitePassword} disabled={inviteLoading} />
+            <PasswordStrengthMeter password={invitePassword} />
+          </label>
+          <label>
+            Confirm Password
+            <PasswordInput value={inviteConfirm} onChange={setInviteConfirm} disabled={inviteLoading} />
+          </label>
+
+          {inviteError && <FieldError message={inviteError} />}
+
+          <Button variant="primary" className="full-button" type="submit" loading={inviteLoading} disabled={!inviteToken.trim()}>
+            Activate Account
+          </Button>
+        </form>
+      </div>
+    )
+  }
+
+  // INVITATION SUCCESS SCREEN
+  if (screen === 'invitation-success') {
+    return (
+      <div {...getContainerProps('420px', true)}>
+        <div
+          style={{
+            width: '56px',
+            height: '56px',
+            borderRadius: '50%',
+            background: 'var(--story-em-bg, rgba(62,154,120,0.1))',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            marginBottom: '12px',
+          }}
+        >
+          <Check size={24} style={{ color: 'var(--story-em, #3e9a78)' }} />
+        </div>
+        <h2 style={{ fontSize: '20px', color: 'var(--heading-text)', margin: '0 0 8px' }}>Account Activated</h2>
+        <p style={{ fontSize: '14px', color: 'var(--secondary-text)', margin: '0 0 24px' }}>
+          Your employee invitation has been accepted and your password is set. You can now sign in.
+        </p>
+        <Button variant="primary" className="full-button" onClick={goToLogin}>
+          Sign in now
+        </Button>
+      </div>
+    )
+  }
+
   // RESET SUCCESS SCREEN
   if (screen === 'reset-success') {
     return (
-      <div className="panel" style={{ maxWidth: '420px', margin: '40px auto 0', textAlign: 'center' }}>
+      <div {...getContainerProps('420px', true)}>
         <div
           style={{
             width: '56px',
@@ -1017,7 +1125,7 @@ export function LoginForm({ onLogin }: LoginFormProps) {
   // EMAIL LINK SCREEN
   if (screen === 'email-link') {
     return (
-      <div className="panel" style={{ maxWidth: '420px', margin: '40px auto 0' }}>
+      <div {...getContainerProps('420px')}>
         <BackLink onClick={goToLogin} />
         <div style={{ textAlign: 'center', marginBottom: '20px' }}>
           <div
@@ -1064,7 +1172,7 @@ export function LoginForm({ onLogin }: LoginFormProps) {
   // EMAIL LINK SENT SCREEN
   if (screen === 'email-link-sent') {
     return (
-      <div className="panel" style={{ maxWidth: '420px', margin: '40px auto 0', textAlign: 'center' }}>
+      <div {...getContainerProps('420px', true)}>
         <BackLink onClick={() => setScreen('email-link')} />
         <div
           style={{

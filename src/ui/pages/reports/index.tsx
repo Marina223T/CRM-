@@ -27,13 +27,7 @@ import { useBackHandler } from '@/lib/useBackHandler'
 import { useT } from '@/lib/i18n'
 import { isReportAuthorizedForRole, REPORT_CATALOG } from './reportCatalog'
 import { exportReportToExcel, validateExportPermission } from '@/lib/export/reportExport'
-import {
-  getAuthoritativeSalesPerformance,
-  getAuthoritativeVisitCoverage,
-  getAuthoritativeInvoicesApprovalsSummary,
-  getAuthoritativeRepScorecard,
-} from '@/data/mock/reportingAnalytics'
-import { batchesStore, stockMovementsStore, getBatchesNearExpiry } from '@/data/mock/stockDerived'
+import { reportsApi } from '@/lib/reports/reports-service'
 import type { UserRole } from '@/lib/auth/types'
 
 export interface ReportsPageProps {
@@ -90,7 +84,7 @@ export default function ReportsPage({
     }, 250)
   }
 
-  const handleExport = (type: 'Excel' | 'PDF') => {
+  const handleExport = async (type: 'Excel' | 'PDF') => {
     // 1. Validate export permission
     const currentUserObj = {
       id: currentUserId,
@@ -114,99 +108,29 @@ export default function ReportsPage({
       return
     }
 
-    // 2. Perform Excel SpreadsheetML export for selected report
     if (!selectedReportId) return
 
-    let columns: Array<{ key: string; label: string; type?: 'string' | 'number' | 'currency' | 'percent'; width?: number }> = []
-    let data: Record<string, any>[] = []
-
-    if (selectedReportId === 'sales-performance') {
-      const perf = getAuthoritativeSalesPerformance(filters, currentUserObj)
-      columns = [
-        { key: 'rep', label: 'Representative', width: 140 },
-        { key: 'territory', label: 'Territory', width: 120 },
-        { key: 'target', label: 'Target (EGP)', type: 'currency', width: 110 },
-        { key: 'actual', label: 'Actual Sales (EGP)', type: 'currency', width: 110 },
-        { key: 'achievementRate', label: 'Achievement %', type: 'percent', width: 100 },
-        { key: 'topProduct', label: 'Top Product', width: 130 },
-      ]
-      data = perf.reps.map((r) => ({
-        ...r,
-        target: r.target,
-        actual: r.actual,
-        achievementRate: r.achievementRate,
-      }))
-    } else if (selectedReportId === 'visit-coverage') {
-      const cov = getAuthoritativeVisitCoverage(filters, currentUserObj)
-      columns = [
-        { key: 'rep', label: 'Representative', width: 140 },
-        { key: 'planned', label: 'Planned Visits', type: 'number', width: 100 },
-        { key: 'completed', label: 'Completed Visits', type: 'number', width: 100 },
-        { key: 'missed', label: 'Missed Visits', type: 'number', width: 100 },
-        { key: 'coveragePct', label: 'Coverage %', type: 'percent', width: 100 },
-      ]
-      data = cov.repCoverage
-    } else if (selectedReportId === 'stock-expiry') {
-      const batches = batchesStore.get()
-      const movements = stockMovementsStore.get()
-      const nearExpiry = getBatchesNearExpiry(movements, batches, 90)
-      columns = [
-        { key: 'productName', label: 'Product Name', width: 160 },
-        { key: 'batchNumber', label: 'Batch #', width: 110 },
-        { key: 'currentStock', label: 'Units Left', type: 'number', width: 100 },
-        { key: 'expiryDate', label: 'Expiry Date', width: 110 },
-        { key: 'daysToExpiry', label: 'Days to Expiry', type: 'number', width: 110 },
-      ]
-      data = nearExpiry.map((b) => ({
-        productName: b.productName,
-        batchNumber: b.batch_no,
-        currentStock: b.qty_physical,
-        expiryDate: b.expiry_date,
-        daysToExpiry: b.days_to_expiry,
-      }))
-    } else if (selectedReportId === 'rep-scorecard') {
-      const rep = getAuthoritativeRepScorecard(filters.reps[0] || currentUserName, currentUserObj)
-      columns = [
-        { key: 'metric', label: 'KPI Metric', width: 180 },
-        { key: 'target', label: 'Target Benchmark', width: 130 },
-        { key: 'actual', label: 'Actual Achieved', width: 130 },
-        { key: 'rate', label: 'Attainment %', width: 100 },
-      ]
-      data = [
-        { metric: 'Sales Revenue', target: `EGP ${rep.salesTarget.toLocaleString()}`, actual: `EGP ${rep.sales.toLocaleString()}`, rate: `${rep.targetPct}%` },
-        { metric: 'Visits Logged', target: `${rep.visitsTarget} visits`, actual: `${rep.visitsLogged} visits`, rate: `${rep.visitsTarget > 0 ? Math.round((rep.visitsLogged / rep.visitsTarget) * 100) : 0}%` },
-        { metric: 'Samples Distributed', target: '400 units', actual: `${rep.samplesDistributed} units`, rate: '100%' },
-      ]
-    } else {
-      // Generic fallback for other reports
-      columns = [
-        { key: 'title', label: 'Report', width: 160 },
-        { key: 'exportedAt', label: 'Date', width: 140 },
-        { key: 'status', label: 'Status', width: 100 },
-      ]
-      data = [{ title: getReportTitle(selectedReportId), exportedAt: new Date().toISOString().slice(0, 10), status: 'Generated' }]
+    // Map UI report ID to backend report category
+    const reportTypeMap: Record<string, 'sales_distribution' | 'visits_medical' | 'inventory' | 'financial' | 'targets_performance'> = {
+      'sales-performance': 'sales_distribution',
+      'sell-in-vs-sell-out': 'sales_distribution',
+      'visit-coverage': 'visits_medical',
+      'stock-expiry': 'inventory',
+      'invoices-approvals': 'financial',
+      'rep-scorecard': 'visits_medical',
     }
 
-    const res = exportReportToExcel({
-      reportId: selectedReportId,
-      reportTitle: getReportTitle(selectedReportId),
-      columns,
-      data,
-      user: {
-        id: currentUserId,
-        name: currentUserName,
-        role,
-        businessUnit,
-      },
-    })
+    const backendType = reportTypeMap[selectedReportId] || 'sales_distribution'
 
-    if (res.success) {
-      const msg = lang === 'ar' ? `تم تصدير تقرير ${getReportTitle(selectedReportId)} بنجاح.` : `Exported ${getReportTitle(selectedReportId)} to Excel successfully.`
+    try {
+      await reportsApi.downloadExport(backendType, 'excel', {})
+      const msg = lang === 'ar' ? `تم تصدير تقرير ${getReportTitle(selectedReportId)} بنجاح.` : `Exported ${getReportTitle(selectedReportId)} successfully.`
       if (onAction) onAction(msg)
-    } else {
-      const err = res.error || (lang === 'ar' ? 'فشل التصدير' : 'Export failed')
-      if (onAction) onAction(err)
-      else alert(err)
+    } catch (err: unknown) {
+      const errDetail = err instanceof Error ? err.message : String(err)
+      const errPrefix = lang === 'ar' ? 'فشل التصدير: ' : 'Export failed: '
+      if (onAction) onAction(`${errPrefix}${errDetail}`)
+      else alert(`${errPrefix}${errDetail}`)
     }
   }
 

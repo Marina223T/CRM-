@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect, useCallback } from 'react'
 import {
   Warehouse as WarehouseIcon,
   Plus,
@@ -12,6 +12,7 @@ import {
   Package,
   Layers,
   ArrowUpRight,
+  RefreshCw,
 } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
@@ -20,30 +21,15 @@ import { Toast } from '@/ui/design-system/components/Toast'
 import { WarehouseToolbar, type WarehouseFiltersState } from './components/WarehouseToolbar'
 import { WarehouseDetailDrawer } from './components/WarehouseDetailDrawer'
 import { WarehouseFormDrawer } from './components/WarehouseFormDrawer'
-import {
-  warehousesStore,
-  addWarehouse,
-  updateWarehouse,
-  type Warehouse,
-} from '@/data/mock/warehouses'
-import { useStore } from '@/data/mock/store'
+import { warehouseClient, type WarehouseItem } from '@/lib/inventory/inventory-service'
 import { useT } from '@/lib/i18n'
-import { formatCurrency } from '@/lib/format'
-
 import type { UserRole } from '@/lib/auth/types'
+import type { Warehouse } from '@/data/mock/warehouses'
 
 export interface WarehousesPageProps {
   role?: UserRole | string
   currentUserName?: string
   onAction?: (msg: string) => void
-}
-
-const PRODUCT_PRICE_ESTIMATES: Record<string, number> = {
-  Bevato: 285,
-  'Naviro D3 50,000 IU': 190,
-  'Naviro D3 10,000 IU': 130,
-  'Naviro D3 Drops': 85,
-  'Navigen Product 5': 110,
 }
 
 export default function WarehousesPage({
@@ -52,15 +38,12 @@ export default function WarehousesPage({
   onAction,
 }: WarehousesPageProps) {
   const { t, lang } = useT()
-  const warehouses = useStore(warehousesStore)
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
 
   const [searchQuery, setSearchQuery] = useState('')
-  const [viewMode, setViewMode] = useState<'list' | 'cards'>(() => {
-    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-      return 'cards'
-    }
-    return 'list'
-  })
+  const [viewMode, setViewMode] = useState<'list' | 'cards'>('cards')
   const [activeFilters, setActiveFilters] = useState<WarehouseFiltersState>({
     area: 'All areas',
     status: 'All statuses',
@@ -78,7 +61,52 @@ export default function WarehousesPage({
     window.setTimeout(() => setToastMessage(null), 4000)
   }
 
-  // Derive available filter options
+  const fetchWarehouses = useCallback(async () => {
+    try {
+      setLoading(true)
+      setError(null)
+      const res = await warehouseClient.list({
+        search: searchQuery || undefined,
+        area: activeFilters.area !== 'All areas' ? activeFilters.area : undefined,
+        status: activeFilters.status !== 'All statuses' ? activeFilters.status : undefined,
+      })
+
+      const mapped: Warehouse[] = res.items.map((w: WarehouseItem) => ({
+        id: w.id,
+        code: w.code,
+        name: w.name,
+        name_ar: w.name_ar || w.name,
+        area: w.area || 'General',
+        area_ar: w.area_ar || w.area || 'عام',
+        governorate: w.governorate || 'Governorate',
+        governorate_ar: w.governorate_ar || w.governorate || 'محافظة',
+        assignedRepName: w.manager_name || 'Unassigned',
+        assignedRepName_ar: w.manager_name || 'غير محدد',
+        assignedRepId: w.manager_id || undefined,
+        status: (w.status === 'active' ? 'Active' : w.status === 'inactive' ? 'Inactive' : w.status === 'near_capacity' ? 'Near Capacity' : 'Maintenance') as any,
+        capacityUnits: w.capacity_units || 10000,
+        currentStockUnits: Number(w.total_units_stored || 0),
+        temperatureType: (w.temperature_type as any) || 'Ambient (15-25°C)',
+        address: w.address || '',
+        address_ar: w.address_ar || w.address || '',
+        phone: w.phone || '',
+        email: w.email || '',
+        products: [],
+        lastAuditDate: w.updated_at ? w.updated_at.split('T')[0] : new Date().toISOString().split('T')[0],
+        updated_at: w.updated_at,
+      }))
+      setWarehouses(mapped)
+    } catch (err: any) {
+      setError(err.message || 'Failed to load warehouses')
+    } finally {
+      setLoading(false)
+    }
+  }, [searchQuery, activeFilters])
+
+  useEffect(() => {
+    fetchWarehouses()
+  }, [fetchWarehouses])
+
   const availableAreas = useMemo(() => {
     const set = new Set<string>()
     warehouses.forEach((w) => {
@@ -93,41 +121,6 @@ export default function WarehousesPage({
     return Array.from(set)
   }, [warehouses])
 
-  // Filtered warehouses
-  const filteredWarehouses = useMemo(() => {
-    return warehouses.filter((wh) => {
-      // 1. Search Query
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim()
-        const matchName = wh.name.toLowerCase().includes(q) || wh.name_ar.includes(q)
-        const matchCode = wh.code.toLowerCase().includes(q)
-        const matchArea = wh.area.toLowerCase().includes(q) || wh.area_ar.includes(q)
-        const matchRep =
-          wh.assignedRepName.toLowerCase().includes(q) ||
-          (wh.assignedRepName_ar && wh.assignedRepName_ar.includes(q))
-        if (!matchName && !matchCode && !matchArea && !matchRep) return false
-      }
-
-      // 2. Area Filter
-      if (activeFilters.area !== 'All areas') {
-        const currentAreaLabel = lang === 'ar' ? wh.area_ar : wh.area
-        if (currentAreaLabel !== activeFilters.area && wh.area !== activeFilters.area) {
-          return false
-        }
-      }
-
-      // 3. Status Filter
-      if (activeFilters.status !== 'All statuses') {
-        if (wh.status !== activeFilters.status) {
-          return false
-        }
-      }
-
-      return true
-    })
-  }, [warehouses, searchQuery, activeFilters, lang])
-
-  // Summary KPI computations
   const kpis = useMemo(() => {
     const totalHubs = warehouses.length
     const activeHubs = warehouses.filter((w) => w.status === 'Active').length
@@ -137,14 +130,6 @@ export default function WarehousesPage({
     const utilizationRate = totalCapacity > 0 ? Math.round((totalStoredUnits / totalCapacity) * 100) : 0
     const coldChainCount = warehouses.filter((w) => w.temperatureType !== 'Ambient (15-25°C)').length
 
-    let estimatedTotalValue = 0
-    warehouses.forEach((w) => {
-      w.products.forEach((p) => {
-        const price = PRODUCT_PRICE_ESTIMATES[p.productName] || 150
-        estimatedTotalValue += p.quantity * price
-      })
-    })
-
     return {
       totalHubs,
       activeHubs,
@@ -153,7 +138,6 @@ export default function WarehousesPage({
       totalStoredUnits,
       utilizationRate,
       coldChainCount,
-      estimatedTotalValue,
     }
   }, [warehouses])
 
@@ -172,32 +156,48 @@ export default function WarehousesPage({
     setIsFormOpen(true)
   }
 
-  const handleSaveWarehouse = (
+  const handleSaveWarehouse = async (
     data: Omit<Warehouse, 'id' | 'currentStockUnits' | 'products' | 'lastAuditDate' | 'updated_at'> & {
       id?: string
     }
   ) => {
     if (!canManage) {
-      showToast(t('common.notAuthorized'))
+      showToast('Not authorized')
       return
     }
-    if (data.id) {
-      updateWarehouse(data.id, data, currentUserName)
-      showToast(t('warehouses.toast.updated'))
-    } else {
-      addWarehouse(
-        {
-          ...data,
-          currentStockUnits: 0,
-          products: [],
-          lastAuditDate: new Date().toISOString().split('T')[0],
-        },
-        currentUserName
-      )
-      showToast(t('warehouses.toast.added'))
+
+    try {
+      const payload: Partial<WarehouseItem> = {
+        code: data.code,
+        name: data.name,
+        name_ar: data.name_ar,
+        status: data.status.toLowerCase().replace(' ', '_'),
+        area: data.area,
+        area_ar: data.area_ar,
+        governorate: data.governorate,
+        governorate_ar: data.governorate_ar,
+        address: data.address,
+        address_ar: data.address_ar,
+        capacity_units: data.capacityUnits,
+        temperature_type: data.temperatureType,
+        phone: data.phone,
+        email: data.email,
+        manager_id: data.assignedRepId || null,
+      }
+
+      if (data.id) {
+        await warehouseClient.update(data.id, payload)
+        showToast('Warehouse updated successfully')
+      } else {
+        await warehouseClient.create(payload)
+        showToast('Warehouse added successfully')
+      }
+      setIsFormOpen(false)
+      setEditingWarehouse(null)
+      fetchWarehouses()
+    } catch (err: any) {
+      showToast(err.message || 'Error saving warehouse')
     }
-    setIsFormOpen(false)
-    setEditingWarehouse(null)
   }
 
   const canManage = role === 'admin'
@@ -214,7 +214,10 @@ export default function WarehousesPage({
           <p className="story">{t('warehouses.story')}</p>
         </div>
 
-        <div>
+        <div style={{ display: 'flex', gap: '8px' }}>
+          <Button variant="secondary" onClick={() => fetchWarehouses()} disabled={loading}>
+            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Refresh
+          </Button>
           {canManage && (
             <Button variant="primary" onClick={handleOpenAdd}>
               <Plus data-icon="inline-start" /> {t('warehouses.addNew')}
@@ -231,14 +234,13 @@ export default function WarehousesPage({
           gap: '16px',
         }}
       >
-        {/* KPI 1: Total Fulfillment Hubs */}
         <div className="panel" style={{ padding: '20px' }}>
           <div className="panel-head" style={{ marginBottom: '8px' }}>
             <div>
               <span className="eyebrow" style={{ fontSize: '11px' }}>
                 {t('warehouses.kpi.totalHubs')}
               </span>
-              <h3 style={{ fontSize: '24px', margin: '4px 0 0' }}>{kpis.totalHubs}</h3>
+              <h3 style={{ fontSize: '24px', margin: '4px 0 0', color: 'var(--heading-text)' }}>{kpis.totalHubs}</h3>
             </div>
             <div
               style={{
@@ -251,24 +253,22 @@ export default function WarehousesPage({
                 placeItems: 'center',
               }}
             >
-              <WarehouseIcon size={20} />
+              <Boxes size={20} />
             </div>
           </div>
-          <p style={{ margin: 0, fontSize: '12px', color: 'var(--muted-text)' }}>
-            <strong>{kpis.activeHubs}</strong> {t('warehouses.kpi.activeHubs').toLowerCase()}
-            {kpis.nearCapacityHubs > 0 && ` · ${kpis.nearCapacityHubs} near capacity`}
-          </p>
+          <div style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+            {kpis.activeHubs} Active
+          </div>
         </div>
 
-        {/* KPI 2: Total Stored Units */}
         <div className="panel" style={{ padding: '20px' }}>
           <div className="panel-head" style={{ marginBottom: '8px' }}>
             <div>
               <span className="eyebrow" style={{ fontSize: '11px' }}>
-                {t('warehouses.kpi.totalUnits')}
+                Total Capacity
               </span>
-              <h3 style={{ fontSize: '24px', margin: '4px 0 0' }}>
-                {kpis.totalStoredUnits.toLocaleString()}
+              <h3 style={{ fontSize: '24px', margin: '4px 0 0', color: 'var(--heading-text)' }}>
+                {kpis.totalCapacity.toLocaleString()}
               </h3>
             </div>
             <div
@@ -276,37 +276,41 @@ export default function WarehousesPage({
                 width: '38px',
                 height: '38px',
                 borderRadius: '10px',
-                background: 'rgba(5, 150, 105, 0.12)',
-                color: '#059669',
+                background: 'rgba(2, 132, 199, 0.10)',
+                color: 'var(--ocean, #0284c7)',
                 display: 'grid',
                 placeItems: 'center',
               }}
             >
-              <Boxes size={20} />
+              <Package size={20} />
             </div>
           </div>
-          <p style={{ margin: 0, fontSize: '12px', color: 'var(--muted-text)' }}>
-            {t('warehouses.form.capacity')}: {kpis.totalCapacity.toLocaleString()}{' '}
-            {t('salesOrders.units')}
-          </p>
+          <div style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+            {kpis.totalStoredUnits.toLocaleString()} units stored
+          </div>
         </div>
 
-        {/* KPI 3: Capacity Utilization */}
         <div className="panel" style={{ padding: '20px' }}>
           <div className="panel-head" style={{ marginBottom: '8px' }}>
             <div>
               <span className="eyebrow" style={{ fontSize: '11px' }}>
                 {t('warehouses.kpi.utilization')}
               </span>
-              <h3 style={{ fontSize: '24px', margin: '4px 0 0' }}>{kpis.utilizationRate}%</h3>
+              <h3 style={{ fontSize: '24px', margin: '4px 0 0', color: 'var(--heading-text)' }}>{kpis.utilizationRate}%</h3>
             </div>
             <div
               style={{
                 width: '38px',
                 height: '38px',
                 borderRadius: '10px',
-                background: 'rgba(37, 99, 235, 0.12)',
-                color: '#2563eb',
+                background:
+                  kpis.utilizationRate > 85
+                    ? 'rgba(239, 68, 68, 0.10)'
+                    : 'rgba(22, 163, 74, 0.10)',
+                color:
+                  kpis.utilizationRate > 85
+                    ? 'var(--rose-text, #ef4444)'
+                    : 'var(--green-text, #16a34a)',
                 display: 'grid',
                 placeItems: 'center',
               }}
@@ -314,45 +318,26 @@ export default function WarehousesPage({
               <TrendingUp size={20} />
             </div>
           </div>
-          <div
-            style={{
-              width: '100%',
-              height: '6px',
-              borderRadius: '99px',
-              background: 'var(--border-soft)',
-              overflow: 'hidden',
-              marginTop: '8px',
-            }}
-          >
-            <div
-              style={{
-                width: `${kpis.utilizationRate}%`,
-                height: '100%',
-                borderRadius: '99px',
-                background: 'linear-gradient(90deg, #059669, #2563eb)',
-              }}
-            />
+          <div style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+            {kpis.nearCapacityHubs} near capacity
           </div>
         </div>
 
-        {/* KPI 4: Stock Valuation */}
         <div className="panel" style={{ padding: '20px' }}>
           <div className="panel-head" style={{ marginBottom: '8px' }}>
             <div>
               <span className="eyebrow" style={{ fontSize: '11px' }}>
-                {t('warehouses.kpi.stockValue')}
+                {t('warehouses.kpi.coldChain')}
               </span>
-              <h3 style={{ fontSize: '20px', margin: '4px 0 0', whiteSpace: 'nowrap' }}>
-                {formatCurrency(kpis.estimatedTotalValue, 'EGP', lang)}
-              </h3>
+              <h3 style={{ fontSize: '24px', margin: '4px 0 0', color: 'var(--heading-text)' }}>{kpis.coldChainCount}</h3>
             </div>
             <div
               style={{
                 width: '38px',
                 height: '38px',
                 borderRadius: '10px',
-                background: 'rgba(124, 58, 237, 0.12)',
-                color: '#7c3aed',
+                background: 'rgba(14, 165, 233, 0.12)',
+                color: 'var(--ocean, #0284c7)',
                 display: 'grid',
                 placeItems: 'center',
               }}
@@ -360,156 +345,158 @@ export default function WarehousesPage({
               <Thermometer size={20} />
             </div>
           </div>
-          <p style={{ margin: 0, fontSize: '12px', color: 'var(--muted-text)' }}>
-            {kpis.coldChainCount} {t('warehouses.kpi.coldChain').toLowerCase()}
-          </p>
+          <div style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+            Temperature-controlled
+          </div>
         </div>
       </div>
 
-      {/* Toolbar & Filter Bar */}
+      {/* Toolbar */}
       <WarehouseToolbar
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         viewMode={viewMode}
         onToggleView={() => setViewMode(viewMode === 'list' ? 'cards' : 'list')}
+        availableAreas={availableAreas}
+        availableStatuses={availableStatuses}
         activeFilters={activeFilters}
         onApplyFilters={setActiveFilters}
         onClearFilters={() => setActiveFilters({ area: 'All areas', status: 'All statuses' })}
-        availableAreas={availableAreas}
-        availableStatuses={availableStatuses}
       />
 
-      {/* Warehouse View (List / Table or Cards) */}
-      {filteredWarehouses.length === 0 ? (
-        <div style={{ marginTop: '20px' }}>
-          <EmptyState message={t('warehouses.empty')} />
-          <div style={{ display: 'flex', justifyContent: 'center', marginTop: '12px' }}>
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setSearchQuery('')
-                setActiveFilters({ area: 'All areas', status: 'All statuses' })
-              }}
-            >
-              {t('warehouses.resetFilters')}
-            </Button>
-          </div>
+      {/* Content Rendering */}
+      {loading ? (
+        <div style={{ padding: '60px', textAlign: 'center', color: 'var(--muted-text)' }}>
+          <RefreshCw size={24} className="animate-spin" style={{ margin: '0 auto 12px' }} />
+          Loading warehouse records...
         </div>
+      ) : error ? (
+        <EmptyState icon={ShieldCheck} message={`Error: ${error}`} />
+      ) : warehouses.length === 0 ? (
+        <EmptyState icon={WarehouseIcon} message="No warehouses found matching current filters." />
       ) : viewMode === 'list' ? (
-        /* List / Table Mode */
-        <div className="collection-list">
-          {filteredWarehouses.map((wh) => {
-            const displayName = lang === 'ar' ? wh.name_ar : wh.name
-            const displayArea = lang === 'ar' ? wh.area_ar : wh.area
-            const displayRep =
-              lang === 'ar' && wh.assignedRepName_ar ? wh.assignedRepName_ar : wh.assignedRepName
-            const utilization = Math.min(
-              100,
-              Math.round((wh.currentStockUnits / Math.max(1, wh.capacityUnits)) * 100)
-            )
+        /* Table View */
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>{t('warehouses.table.code')}</th>
+                <th>Warehouse</th>
+                <th>{t('warehouses.table.area')}</th>
+                <th>{t('warehouses.table.rep')}</th>
+                <th>Temperature</th>
+                <th>{t('warehouses.table.capacity')}</th>
+                <th>Status</th>
+                <th style={{ textAlign: 'right' }}>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {warehouses.map((wh) => {
+                const displayName = lang === 'ar' ? wh.name_ar : wh.name
+                const displayArea = lang === 'ar' ? wh.area_ar : wh.area
+                const displayGov = lang === 'ar' ? wh.governorate_ar : wh.governorate
+                const displayRep =
+                  lang === 'ar' && wh.assignedRepName_ar ? wh.assignedRepName_ar : wh.assignedRepName
+                const util = Math.min(
+                  100,
+                  Math.round((wh.currentStockUnits / Math.max(1, wh.capacityUnits)) * 100)
+                )
 
-            return (
-              <div
-                key={wh.id}
-                className="collection-item"
-                onClick={() => setSelectedWarehouseId(wh.id)}
-                role="button"
-                tabIndex={0}
-                style={{
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '16px 20px',
-                  borderRadius: '16px',
-                  transition: 'transform 0.15s ease, box-shadow 0.15s ease',
-                }}
-              >
-                {/* Icon & Name / Code */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flex: 1.4 }}>
-                  <div className="item-icon" style={{ background: 'rgba(27, 53, 84, 0.08)' }}>
-                    <WarehouseIcon size={20} />
-                  </div>
-                  <div>
-                    <strong style={{ fontSize: '15px', color: 'var(--heading-text)' }}>
-                      {displayName}
-                    </strong>
-                    <span style={{ fontSize: '12px', color: 'var(--muted-text)', marginTop: '2px' }}>
-                      {wh.code} · {wh.temperatureType}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Area & Governorate (hidden on small tablet portrait) */}
-                <div className="wh-col-area" style={{ flex: 1 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <MapPin size={14} style={{ color: 'var(--muted-text)' }} />
-                    <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--heading-text)' }}>
-                      {displayArea}
-                    </span>
-                  </div>
-                  <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
-                    {lang === 'ar' ? wh.governorate_ar : wh.governorate}
-                  </span>
-                </div>
-
-                {/* Assigned Representative */}
-                <div style={{ flex: 1 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <User size={14} style={{ color: 'var(--muted-text)' }} />
-                    <span style={{ fontSize: '13px', color: 'var(--heading-text)' }}>
-                      {displayRep}
-                    </span>
-                  </div>
-                  <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
-                    {t('warehouses.table.rep')}
-                  </span>
-                </div>
-
-                {/* Stock & Utilization */}
-                <div style={{ flex: 1, minWidth: '130px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', marginBottom: '4px' }}>
-                    <strong style={{ color: 'var(--heading-text)' }}>
-                      {wh.currentStockUnits.toLocaleString()}
-                    </strong>
-                    <span style={{ color: 'var(--muted-text)' }}>
-                      / {wh.capacityUnits.toLocaleString()}
-                    </span>
-                  </div>
-                  <div
-                    style={{
-                      width: '100%',
-                      height: '6px',
-                      borderRadius: '99px',
-                      background: 'var(--border-soft)',
-                      overflow: 'hidden',
-                    }}
+                return (
+                  <tr
+                    key={wh.id}
+                    onClick={() => setSelectedWarehouseId(wh.id)}
+                    style={{ cursor: 'pointer' }}
                   >
-                    <div
-                      style={{
-                        width: `${utilization}%`,
-                        height: '100%',
-                        borderRadius: '99px',
-                        background:
-                          utilization > 90
-                            ? 'var(--rose, #e11d48)'
-                            : 'var(--navy, #1B3554)',
-                      }}
-                    />
-                  </div>
-                </div>
-
-                {/* Status & Action */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '14px', marginInlineStart: '16px' }}>
-                  <StatusPill status={wh.status} />
-                  <ChevronRight size={18} style={{ color: 'var(--sky, #0284c7)' }} />
-                </div>
-              </div>
-            )
-          })}
+                    <td>
+                      <span className="mono" style={{ fontWeight: 600 }}>
+                        {wh.code}
+                      </span>
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', flexDirection: 'column' }}>
+                        <span style={{ fontWeight: 600, color: 'var(--heading-text)' }}>
+                          {displayName}
+                        </span>
+                        <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
+                          {wh.address}
+                        </span>
+                      </div>
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', flexDirection: 'column' }}>
+                        <span>{displayArea}</span>
+                        <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
+                          {displayGov}
+                        </span>
+                      </div>
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <User size={14} style={{ color: 'var(--muted-text)' }} />
+                        <span>{displayRep}</span>
+                      </div>
+                    </td>
+                    <td>
+                      <span style={{ fontSize: '12px' }}>{wh.temperatureType}</span>
+                    </td>
+                    <td style={{ minWidth: '150px' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            fontSize: '11px',
+                          }}
+                        >
+                          <span>{wh.currentStockUnits.toLocaleString()} units</span>
+                          <span style={{ color: 'var(--muted-text)' }}>
+                            {wh.capacityUnits.toLocaleString()}
+                          </span>
+                        </div>
+                        <div
+                          style={{
+                            height: '6px',
+                            background: 'rgba(128, 140, 160, 0.22)',
+                            borderRadius: '3px',
+                            overflow: 'hidden',
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: `${util}%`,
+                              height: '100%',
+                              background:
+                                util > 85 ? 'var(--rose, #ef4444)' : 'var(--ocean, #0284c7)',
+                            }}
+                          />
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <StatusPill status={wh.status} />
+                    </td>
+                    <td style={{ textAlign: 'right' }}>
+                      <div
+                        style={{ display: 'flex', justifyContent: 'flex-end', gap: '6px' }}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <Button
+                          variant="secondary"
+                          onClick={() => setSelectedWarehouseId(wh.id)}
+                        >
+                          <ChevronRight size={14} />
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
         </div>
       ) : (
-        /* Cards Mode */
+        /* Cards View */
         <div
           style={{
             display: 'grid',
@@ -517,12 +504,12 @@ export default function WarehousesPage({
             gap: '16px',
           }}
         >
-          {filteredWarehouses.map((wh) => {
+          {warehouses.map((wh) => {
             const displayName = lang === 'ar' ? wh.name_ar : wh.name
             const displayArea = lang === 'ar' ? wh.area_ar : wh.area
             const displayRep =
               lang === 'ar' && wh.assignedRepName_ar ? wh.assignedRepName_ar : wh.assignedRepName
-            const utilization = Math.min(
+            const util = Math.min(
               100,
               Math.round((wh.currentStockUnits / Math.max(1, wh.capacityUnits)) * 100)
             )
@@ -531,90 +518,80 @@ export default function WarehousesPage({
               <div
                 key={wh.id}
                 className="panel"
-                onClick={() => setSelectedWarehouseId(wh.id)}
-                role="button"
-                tabIndex={0}
                 style={{
-                  cursor: 'pointer',
-                  padding: '20px',
+                  padding: '16px',
                   display: 'flex',
                   flexDirection: 'column',
-                  justifyContent: 'space-between',
-                  borderRadius: '18px',
-                  border: '1px solid var(--border-soft)',
-                  background: 'var(--surface)',
-                  transition: 'transform 0.15s ease, box-shadow 0.15s ease',
+                  gap: '12px',
+                  cursor: 'pointer',
                 }}
+                onClick={() => setSelectedWarehouseId(wh.id)}
               >
-                <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '12px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <div
-                        style={{
-                          width: '40px',
-                          height: '40px',
-                          borderRadius: '10px',
-                          background: 'rgba(27, 53, 84, 0.10)',
-                          color: 'var(--navy, #1B3554)',
-                          display: 'grid',
-                          placeItems: 'center',
-                        }}
-                      >
-                        <WarehouseIcon size={20} />
-                      </div>
-                      <div>
-                        <span style={{ fontSize: '11px', color: 'var(--muted-text)', fontWeight: 700 }}>
-                          {wh.code}
-                        </span>
-                        <h4 style={{ margin: '2px 0 0', fontSize: '15px', color: 'var(--heading-text)' }}>
-                          {displayName}
-                        </h4>
-                      </div>
-                    </div>
-                    <StatusPill status={wh.status} />
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                  <div>
+                    <span className="mono" style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
+                      {wh.code}
+                    </span>
+                    <h3 style={{ fontSize: '16px', margin: '2px 0 0', color: 'var(--heading-text)' }}>
+                      {displayName}
+                    </h3>
                   </div>
+                  <StatusPill status={wh.status} />
+                </div>
 
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', margin: '14px 0', fontSize: '12.5px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--muted-text)' }}>
-                      <MapPin size={14} />
-                      <span>{displayArea} ({lang === 'ar' ? wh.governorate_ar : wh.governorate})</span>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--muted-text)' }}>
-                      <User size={14} />
-                      <span>{displayRep}</span>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--muted-text)' }}>
-                      <Thermometer size={14} />
-                      <span>{wh.temperatureType}</span>
-                    </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '13px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--muted-text)' }}>
+                    <MapPin size={14} />
+                    <span>{displayArea}</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--muted-text)' }}>
+                    <User size={14} />
+                    <span>{displayRep}</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--muted-text)' }}>
+                    <Thermometer size={14} />
+                    <span>{wh.temperatureType}</span>
                   </div>
                 </div>
 
-                <div style={{ borderTop: '1px solid var(--border-soft)', paddingTop: '14px', marginTop: '10px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', marginBottom: '6px' }}>
-                    <span style={{ color: 'var(--muted-text)' }}>{t('warehouses.kpi.utilization')}</span>
-                    <strong style={{ color: 'var(--heading-text)' }}>
-                      {wh.currentStockUnits.toLocaleString()} / {wh.capacityUnits.toLocaleString()} ({utilization}%)
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 1fr',
+                    gap: '8px',
+                    padding: '8px 12px',
+                    background: 'var(--surface-raised, rgba(0,0,0,0.04))',
+                    borderRadius: '8px',
+                    fontSize: '11px',
+                  }}
+                >
+                  <div>
+                    <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '10px' }}>Stored Units</span>
+                    <strong style={{ fontSize: '13px', color: 'var(--heading-text)' }}>
+                      {wh.currentStockUnits.toLocaleString()}
                     </strong>
                   </div>
-                  <div
-                    style={{
-                      width: '100%',
-                      height: '6px',
-                      borderRadius: '99px',
-                      background: 'var(--border-soft)',
-                      overflow: 'hidden',
-                    }}
-                  >
+                  <div>
+                    <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '10px' }}>Total Capacity</span>
+                    <strong style={{ fontSize: '13px', color: 'var(--heading-text)' }}>
+                      {wh.capacityUnits.toLocaleString()}
+                    </strong>
+                  </div>
+                </div>
+
+                <div style={{ paddingTop: '8px', borderTop: '1px solid var(--border-soft)' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', marginBottom: '4px' }}>
+                    <span style={{ color: 'var(--muted-text)' }}>Capacity Utilization</span>
+                    <strong style={{ color: util > 85 ? 'var(--rose-text, #ef4444)' : 'var(--heading-text)' }}>
+                      {util}%
+                    </strong>
+                  </div>
+                  <div style={{ height: '6px', background: 'rgba(128, 140, 160, 0.22)', borderRadius: '3px', overflow: 'hidden' }}>
                     <div
                       style={{
-                        width: `${utilization}%`,
+                        width: `${util}%`,
                         height: '100%',
-                        borderRadius: '99px',
-                        background:
-                          utilization > 90
-                            ? 'var(--rose, #e11d48)'
-                            : 'var(--navy, #1B3554)',
+                        background: util > 85 ? 'var(--rose, #ef4444)' : 'var(--ocean, #0284c7)',
                       }}
                     />
                   </div>
@@ -630,11 +607,11 @@ export default function WarehousesPage({
         warehouse={selectedWarehouse}
         isOpen={Boolean(selectedWarehouseId)}
         onClose={() => setSelectedWarehouseId(null)}
-        onEdit={handleOpenEdit}
+        onEdit={(wh) => handleOpenEdit(wh)}
         canEdit={canManage}
       />
 
-      {/* Add / Edit Warehouse Form Drawer */}
+      {/* Warehouse Form Drawer */}
       <WarehouseFormDrawer
         isOpen={isFormOpen}
         warehouse={editingWarehouse}
@@ -645,8 +622,10 @@ export default function WarehousesPage({
         onSave={handleSaveWarehouse}
       />
 
-      {/* Toast Feedback */}
-      {toastMessage && <Toast message={toastMessage} />}
+      {/* Toast Notification */}
+      {toastMessage && (
+        <Toast message={toastMessage} onUndo={() => setToastMessage(null)} />
+      )}
     </section>
   )
 }

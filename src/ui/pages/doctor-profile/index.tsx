@@ -8,6 +8,7 @@ import { DoctorHero } from './components/DoctorHero'
 import { DoctorTimeline } from './components/DoctorTimeline'
 import { EditCustomerDrawer } from '@/ui/pages/clients/components/EditCustomerDrawer'
 import { customersStore, updateCustomer, type Customer } from '@/data/mock/customers'
+import { crmService } from '@/lib/crm/crm-service'
 import { useStore } from '@/data/mock/store'
 import { visitsStore } from '@/data/mock/visits'
 import { useT } from '@/lib/i18n'
@@ -130,7 +131,7 @@ export default function DoctorProfilePage({
     showUndoToast(lang === 'ar' ? 'تمت إضافة ملاحظة المتابعة' : 'Follow-up note added', () => {})
   }
 
-  const handleLinkHco = () => {
+  const handleLinkHco = async () => {
     if (!selectedHcoToLink || !customer.id) return
     const targetHco = allCustomers.find((c) => c.id === selectedHcoToLink)
     if (!targetHco) return
@@ -146,11 +147,23 @@ export default function DoctorProfilePage({
       updateCustomer(targetHco.id, { associatedHcpNames: targetHcps, associatedHcpIds: targetHcpIds }, currentUserName)
     }
 
+    // Call backend API if real UUIDs
+    try {
+      if (customer.id.includes('-') && customer.id.length >= 32) {
+        await crmService.createAffiliation({
+          hcp_id: customer.id,
+          hco_id: targetHco.id || selectedHcoToLink,
+        })
+      }
+    } catch (err) {
+      console.warn('Backend affiliation link sync error:', err)
+    }
+
     setSelectedHcoToLink('')
     showUndoToast(lang === 'ar' ? 'تم ربط المؤسسة بنجاح' : 'Organization linked successfully', () => {})
   }
 
-  const handleLinkHcp = () => {
+  const handleLinkHcp = async () => {
     if (!selectedHcpToLink || !customer.id) return
     const targetHcp = allCustomers.find((c) => c.id === selectedHcpToLink)
     if (!targetHcp) return
@@ -164,6 +177,18 @@ export default function DoctorProfilePage({
       const targetHcos = Array.from(new Set([...(targetHcp.associatedHcoNames || []), customer.name]))
       const targetHcoIds = Array.from(new Set([...(targetHcp.associatedHcoIds || []), customer.id]))
       updateCustomer(targetHcp.id, { associatedHcoNames: targetHcos, associatedHcoIds: targetHcoIds }, currentUserName)
+    }
+
+    // Call backend API if real UUIDs
+    try {
+      if (targetHcp.id && targetHcp.id.includes('-') && targetHcp.id.length >= 32) {
+        await crmService.createAffiliation({
+          hcp_id: targetHcp.id,
+          hco_id: customer.id,
+        })
+      }
+    } catch (err) {
+      console.warn('Backend affiliation link sync error:', err)
     }
 
     setSelectedHcpToLink('')

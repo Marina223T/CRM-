@@ -1,218 +1,158 @@
 'use client'
 
 import { useMemo } from 'react'
-import { AlertCircle, Calendar, Building, CreditCard, Clock, User } from 'lucide-react'
+import { AlertCircle, Building, CreditCard } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
-import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
 import { useT } from '@/lib/i18n'
-import { formatCurrency, formatDate } from '@/lib/format'
-import {
-  type CollectionInvoice,
-  type PaymentRecord,
-  getInvoicePaymentSummary,
-} from '@/data/mock/cash-in'
+import { formatCurrency } from '@/lib/format'
+import type { DistributorARSummary } from '@/lib/cash-in/cash-in-service'
 
 export interface OverdueCollectionsViewProps {
-  invoices: CollectionInvoice[]
-  payments: PaymentRecord[]
-  onCollectInvoice: (invoice: CollectionInvoice) => void
+  distributorSummary: DistributorARSummary[]
+  loading?: boolean
+  onCollect: (distributorId: string) => void
   searchQuery: string
-  role?: 'admin' | 'rep'
-  currentUserName?: string
 }
 
 export function OverdueCollectionsView({
-  invoices,
-  payments,
-  onCollectInvoice,
+  distributorSummary,
+  loading = false,
+  onCollect,
   searchQuery,
-  role = 'admin',
-  currentUserName = 'Alex Morgan',
 }: OverdueCollectionsViewProps) {
-  const { t, lang } = useT()
+  const { lang } = useT()
 
-  const overdueSummaries = useMemo(() => {
-    return invoices
-      .map((inv) => getInvoicePaymentSummary(inv, payments))
-      .filter((s) => s.isOverdue)
-      .filter((s) => {
-        if (role === 'rep' && s.invoice.repName.toLowerCase() !== currentUserName.toLowerCase()) {
-          return false
-        }
-        if (searchQuery) {
-          const q = searchQuery.toLowerCase()
-          const matchNum = s.invoice.invoiceNumber.toLowerCase().includes(q)
-          const matchCust = s.invoice.customerName.toLowerCase().includes(q) || (s.invoice.customerName_ar && s.invoice.customerName_ar.toLowerCase().includes(q))
-          const matchRep = s.invoice.repName.toLowerCase().includes(q)
-          if (!matchNum && !matchCust && !matchRep) return false
-        }
-        return true
+  const overdueDistributors = useMemo(() => {
+    return distributorSummary
+      .filter((d) => Number(d.overdue) > 0)
+      .filter((d) => {
+        if (!searchQuery) return true
+        const q = searchQuery.toLowerCase()
+        return d.distributor_name.toLowerCase().includes(q)
       })
-      .sort((a, b) => b.daysOverdue - a.daysOverdue) // Most overdue first
-  }, [invoices, payments, searchQuery, role, currentUserName])
+      .sort((a, b) => Number(b.overdue) - Number(a.overdue))
+  }, [distributorSummary, searchQuery])
 
-  const totalOverdue = useMemo(() => {
-    return overdueSummaries.reduce((sum, s) => sum + s.remainingBalance, 0)
-  }, [overdueSummaries])
+  if (loading) {
+    return (
+      <div style={{ textAlign: 'center', padding: '48px', color: 'var(--muted-text)' }}>
+        {lang === 'ar' ? 'جاري تحميل المتأخرات...' : 'Loading overdue collections...'}
+      </div>
+    )
+  }
 
-  if (overdueSummaries.length === 0) {
+  if (overdueDistributors.length === 0) {
     return (
       <EmptyState
         message={
           lang === 'ar'
-            ? 'ممتاز! لا توجد متأخرات — سجل التحصيلات نظيف ولا توجد فواتير متأخرة عن تاريخ استحقاقها.'
-            : 'Excellent! No overdue invoices — there are no receivable balances past their due dates in this scope.'
+            ? 'لا توجد متأخرات تحصيل — جميع الموزعين ضمن فترات السداد النظامية.'
+            : 'No overdue collections — all distributors are within standard payment terms.'
         }
       />
     )
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-      {/* Alert Header Banner */}
-      <div
-        style={{
-          padding: '16px 20px',
-          borderRadius: '16px',
-          background: 'rgba(225, 29, 72, 0.08)',
-          border: '1.5px solid rgba(225, 29, 72, 0.25)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: '12px',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <AlertCircle size={22} style={{ color: 'var(--rose, #e11d48)' }} />
-          <div>
-            <strong style={{ fontSize: '14.5px', color: 'var(--rose, #e11d48)' }}>
-              {lang === 'ar' ? 'تنبيه التحصيلات المتأخرة' : 'Overdue Receivables Alert'}
-            </strong>
-            <span style={{ fontSize: '12px', color: 'var(--muted-text)', display: 'block', marginTop: '2px' }}>
-              {lang === 'ar'
-                ? `${overdueSummaries.length} فواتير تجاوزت تواريخ استحقاقها وتحتاج إلى متابعة فورية`
-                : `${overdueSummaries.length} invoice(s) have passed their agreed payment due dates and require immediate action`}
-            </span>
-          </div>
-        </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+      {overdueDistributors.map((dist) => {
+        const overdue = Number(dist.overdue)
+        const outstanding = Number(dist.outstanding)
 
-        <div style={{ textAlign: 'end' }}>
-          <span style={{ fontSize: '11px', color: 'var(--muted-text)', display: 'block' }}>
-            {t('cashIn.kpi.overdueAmount')}
-          </span>
-          <strong style={{ fontSize: '18px', fontWeight: 800, color: 'var(--rose, #e11d48)' }}>
-            {formatCurrency(totalOverdue, 'EGP', lang)}
-          </strong>
-        </div>
-      </div>
-
-      {/* Overdue Items List */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-        {overdueSummaries.map((summary) => {
-          const inv = summary.invoice
-          const customerDisplay = lang === 'ar' && inv.customerName_ar ? inv.customerName_ar : inv.customerName
-
-          return (
-            <div
-              key={inv.id}
-              className="collection-item"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '16px 20px',
-                borderRadius: '16px',
-                background: 'var(--card-bg, #ffffff)',
-                border: '1px solid rgba(225, 29, 72, 0.22)',
-                flexWrap: 'wrap',
-                gap: '14px',
-                transition: 'transform 0.15s ease',
-              }}
-            >
-              {/* Invoice & Customer */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flex: '1 1 240px' }}>
-                <div
-                  className="item-icon"
-                  style={{ background: 'rgba(225, 29, 72, 0.1)', color: 'var(--rose, #e11d48)' }}
-                >
-                  <AlertCircle size={18} />
-                </div>
-                <div>
-                  <strong style={{ fontSize: '15px', color: 'var(--heading-text)' }}>
-                    {inv.invoiceNumber}
-                  </strong>
-                  <span style={{ fontSize: '12.5px', color: 'var(--muted-text)', marginTop: '2px' }}>
-                    {customerDisplay}
-                  </span>
-                </div>
+        return (
+          <div
+            key={dist.distributor_id}
+            className="collection-item"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '16px 20px',
+              borderRadius: '16px',
+              background: 'rgba(225, 29, 72, 0.03)',
+              border: '1.5px solid rgba(225, 29, 72, 0.3)',
+              flexWrap: 'wrap',
+              gap: '14px',
+            }}
+          >
+            {/* Distributor Info */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flex: '1 1 240px' }}>
+              <div
+                className="item-icon"
+                style={{
+                  width: '40px',
+                  height: '40px',
+                  borderRadius: '12px',
+                  display: 'grid',
+                  placeItems: 'center',
+                  background: 'rgba(225, 29, 72, 0.1)',
+                  color: 'var(--rose, #e11d48)',
+                }}
+              >
+                <AlertCircle size={20} />
               </div>
-
-              {/* Overdue Days Badge */}
-              <div style={{ flex: '1 1 180px' }}>
-                <div
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '4px 10px',
-                    borderRadius: '99px',
-                    background: 'rgba(225, 29, 72, 0.12)',
-                    color: 'var(--rose, #e11d48)',
-                    fontSize: '12px',
-                    fontWeight: 700,
-                  }}
-                >
-                  <Clock size={13} />
-                  <span>
-                    +{summary.daysOverdue} {t('cashIn.outstanding.daysOverdue')}
-                  </span>
-                </div>
-                <span style={{ fontSize: '11.5px', color: 'var(--muted-text)', display: 'block', marginTop: '4px' }}>
-                  {t('cashIn.outstanding.dueDate')}: {formatDate(inv.dueDate, lang)} · {inv.repName}
-                </span>
-              </div>
-
-              {/* Overdue Balance */}
-              <div style={{ textAlign: 'end', minWidth: '150px' }}>
-                <span style={{ fontSize: '11px', color: 'var(--muted-text)', display: 'block' }}>
-                  {t('cashIn.kpi.overdueAmount')}
-                </span>
-                <strong style={{ fontSize: '16px', fontWeight: 800, color: 'var(--rose, #e11d48)', display: 'block' }}>
-                  {formatCurrency(summary.remainingBalance, 'EGP', lang)}
+              <div>
+                <strong style={{ fontSize: '15px', color: 'var(--heading-text)', display: 'block' }}>
+                  {dist.distributor_name}
                 </strong>
-                <span style={{ fontSize: '11.5px', color: 'var(--muted-text)' }}>
-                  {lang === 'ar' ? 'من أصل:' : 'Of total:'} {formatCurrency(inv.originalAmount, 'EGP', lang)}
+                <span style={{ fontSize: '12px', color: 'var(--rose, #e11d48)', fontWeight: 600, marginTop: '2px', display: 'block' }}>
+                  {lang === 'ar' ? 'تجاوز موعد الاستحقاق' : 'Past Due Terms'}
                 </span>
-              </div>
-
-              {/* Collect Button */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <StatusPill status={summary.paymentStatus} />
-
-                <Button
-                  type="button"
-                  variant="primary"
-                  onClick={() => onCollectInvoice(inv)}
-                  style={{
-                    height: '34px',
-                    padding: '0 14px',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    whiteSpace: 'nowrap',
-                    background: 'var(--rose, #e11d48)',
-                    borderColor: 'var(--rose, #e11d48)',
-                  }}
-                >
-                  <CreditCard size={13} style={{ marginInlineEnd: '5px' }} />
-                  {t('cashIn.outstanding.actionPay')}
-                </Button>
               </div>
             </div>
-          )
-        })}
-      </div>
+
+            {/* Financial Overview */}
+            <div style={{ flex: '1 1 180px' }}>
+              <div style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+                {lang === 'ar' ? 'إجمالي المستحق:' : 'Total Outstanding:'} {formatCurrency(outstanding, 'EGP', lang)}
+              </div>
+              <div style={{ fontSize: '12px', color: 'var(--emerald, #10b981)', marginTop: '2px' }}>
+                {lang === 'ar' ? 'المسدد سابقاً:' : 'Previously Paid:'} {formatCurrency(Number(dist.total_paid), 'EGP', lang)}
+              </div>
+            </div>
+
+            {/* Overdue Amount */}
+            <div style={{ textAlign: 'end', minWidth: '150px' }}>
+              <span style={{ fontSize: '11px', color: 'var(--muted-text)', display: 'block' }}>
+                {lang === 'ar' ? 'المبلغ المتأخر' : 'Overdue Amount'}
+              </span>
+              <strong
+                style={{
+                  fontSize: '18px',
+                  color: 'var(--rose, #e11d48)',
+                  display: 'block',
+                }}
+              >
+                {formatCurrency(overdue, 'EGP', lang)}
+              </strong>
+            </div>
+
+            {/* Quick Action */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              <Button
+                type="button"
+                variant="primary"
+                onClick={() => onCollect(dist.distributor_id)}
+                style={{
+                  height: '36px',
+                  padding: '0 14px',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  whiteSpace: 'nowrap',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  background: 'var(--rose, #e11d48)',
+                }}
+              >
+                <CreditCard size={14} />
+                <span>{lang === 'ar' ? 'تحصيل المتأخرات' : 'Collect Overdue'}</span>
+              </Button>
+            </div>
+          </div>
+        )
+      })}
     </div>
   )
 }

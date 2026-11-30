@@ -6,9 +6,7 @@ import { FieldError } from '@/ui/design-system/components/FieldError'
 import { useT } from '@/lib/i18n'
 import { getSystemCurrentYearMonth, getRecentMonthOptions } from '@/lib/dateUtils'
 import { ALL_MOCK_REPS } from '@/ui/design-system/components/RecordFormDrawer'
-import { warehousesStore } from '@/data/mock/warehouses'
-import { productsStore } from '@/data/mock/products'
-import { useStore } from '@/data/mock/store'
+import { sellOutApi, type DistributorWarehouseRecord } from '@/lib/sell-out/sell-out-service'
 import type { WarehouseSellOutReport, SellOutReportItem } from '@/data/mock/sell-out'
 
 export interface RecordWarehouseSellOutDrawerProps {
@@ -18,6 +16,7 @@ export interface RecordWarehouseSellOutDrawerProps {
     id?: string
     reportingMonth: string
     warehouseId: string
+    distributorId?: string
     warehouseCode: string
     warehouseName: string
     warehouseName_ar?: string
@@ -28,17 +27,21 @@ export interface RecordWarehouseSellOutDrawerProps {
     repId: string
     repName: string
     repName_ar?: string
-    items: SellOutReportItem[]
+    items: (SellOutReportItem & { productId?: string; totalValueEgp?: number })[]
     notes?: string
-  }) => void
+  }) => Promise<void> | void
   existingReport?: WarehouseSellOutReport | null
   currentUserName?: string
-  role?: 'admin' | 'rep'
+  role?: 'admin' | 'rep' | string
+  availableWarehouses?: DistributorWarehouseRecord[]
+  availableProducts?: Array<{ id: string; name: string; name_ar?: string }>
 }
 
 interface ProductLineItem {
+  productId?: string
   productName: string
   quantity: string
+  totalValueEgp: string
 }
 
 export function RecordWarehouseSellOutDrawer({
@@ -48,21 +51,72 @@ export function RecordWarehouseSellOutDrawer({
   existingReport,
   currentUserName = 'Alex Morgan',
   role = 'admin',
+  availableWarehouses: propsWarehouses,
+  availableProducts: propsProducts,
 }: RecordWarehouseSellOutDrawerProps) {
   const { t, lang } = useT()
-  const warehouses = useStore(warehousesStore)
-  const catalogProducts = useStore(productsStore)
+  const [warehouses, setWarehouses] = useState<DistributorWarehouseRecord[]>(propsWarehouses || [])
+  const [catalogProducts, setCatalogProducts] = useState<Array<{ id: string; name: string; name_ar?: string }>>(
+    propsProducts || []
+  )
+  const [isLoadingMeta, setIsLoadingMeta] = useState(false)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState<string | null>(null)
 
   const isEditing = Boolean(existingReport)
 
   const [reportingMonth, setReportingMonth] = useState(() => getSystemCurrentYearMonth())
-  const [warehouseId, setWarehouseId] = useState(warehouses[0]?.id || '')
+  const [warehouseId, setWarehouseId] = useState('')
   const [repId, setRepId] = useState('')
   const [notes, setNotes] = useState('')
   const [items, setItems] = useState<ProductLineItem[]>([
-    { productName: catalogProducts[0]?.name || 'Bevato', quantity: '' },
+    { productName: '', quantity: '', totalValueEgp: '' },
   ])
   const [errors, setErrors] = useState<Record<string, string>>({})
+
+  // Fetch real warehouses and products if not passed in props
+  useEffect(() => {
+    if (!isOpen) return
+
+    async function loadMeta() {
+      setIsLoadingMeta(true)
+      try {
+        if (!propsWarehouses || propsWarehouses.length === 0) {
+          const whs = await sellOutApi.listDistributorWarehouses()
+          setWarehouses(whs)
+          if (!warehouseId && whs.length > 0) {
+            setWarehouseId(whs[0].id)
+          }
+        } else {
+          setWarehouses(propsWarehouses)
+          if (!warehouseId && propsWarehouses.length > 0) {
+            setWarehouseId(propsWarehouses[0].id)
+          }
+        }
+
+        if (!propsProducts || propsProducts.length === 0) {
+          const res = await fetch('/api/v1/products')
+          if (res.ok) {
+            const data = await res.json()
+            const prods = (data.items || data || []).map((p: any) => ({
+              id: p.id,
+              name: p.name,
+              name_ar: p.name_ar,
+            }))
+            setCatalogProducts(prods)
+          }
+        } else {
+          setCatalogProducts(propsProducts)
+        }
+      } catch (err) {
+        console.error('Failed to load sell-out form metadata:', err)
+      } finally {
+        setIsLoadingMeta(false)
+      }
+    }
+
+    loadMeta()
+  }, [isOpen, propsWarehouses, propsProducts])
 
   // Prefill or reset on open
   useEffect(() => {
@@ -72,49 +126,52 @@ export function RecordWarehouseSellOutDrawer({
       setRepId(existingReport.repId)
       setNotes(existingReport.notes || '')
       setItems(
-        existingReport.items.map((it) => ({
+        existingReport.items.map((it: any) => ({
+          productId: it.productId,
           productName: it.productName,
           quantity: String(it.quantity),
+          totalValueEgp: it.totalValueEgp !== undefined && it.totalValueEgp !== null ? String(it.totalValueEgp) : '',
         }))
       )
     } else {
-      const defaultWh = warehouses[0]
       setReportingMonth(getSystemCurrentYearMonth())
-      setWarehouseId(defaultWh?.id || '')
-      const matchedRep = ALL_MOCK_REPS.find(
-        (r) => r.name.toLowerCase() === currentUserName.toLowerCase()
-      )
-      setRepId(matchedRep?.id || defaultWh?.assignedRepId || ALL_MOCK_REPS[0]?.id || '')
+      if (warehouses.length > 0) {
+        setWarehouseId(warehouses[0].id)
+      }
+      setRepId(ALL_MOCK_REPS[0]?.id || '')
       setNotes('')
+      const firstProd = catalogProducts[0]
       setItems([
-        { productName: catalogProducts[0]?.name || 'Bevato', quantity: '' },
+        {
+          productId: firstProd?.id,
+          productName: firstProd?.name || '',
+          quantity: '',
+          totalValueEgp: '',
+        },
       ])
     }
     setErrors({})
-  }, [existingReport, isOpen, warehouses, catalogProducts, currentUserName])
+    setSubmitError(null)
+  }, [existingReport, isOpen, warehouses, catalogProducts])
 
-  // When warehouse changes, auto-suggest the assigned representative
+  // When warehouse changes
   const handleWarehouseChange = (whId: string) => {
     setWarehouseId(whId)
-    const targetWh = warehouses.find((w) => w.id === whId)
-    if (targetWh && role === 'admin') {
-      const rep = ALL_MOCK_REPS.find(
-        (r) => r.id === targetWh.assignedRepId || r.name === targetWh.assignedRepName
-      )
-      if (rep) {
-        setRepId(rep.id)
-      }
-    }
   }
 
   // Add a product line
   const handleAddLine = () => {
-    // Find first unused product
     const used = new Set(items.map((i) => i.productName))
     const available = catalogProducts.find((p) => !used.has(p.name))
+    const targetProd = available || catalogProducts[0]
     setItems((prev) => [
       ...prev,
-      { productName: available?.name || catalogProducts[0]?.name || 'Bevato', quantity: '' },
+      {
+        productId: targetProd?.id,
+        productName: targetProd?.name || '',
+        quantity: '',
+        totalValueEgp: '',
+      },
     ])
   }
 
@@ -127,7 +184,18 @@ export function RecordWarehouseSellOutDrawer({
   // Update item field
   const handleItemChange = (index: number, field: keyof ProductLineItem, value: string) => {
     setItems((prev) =>
-      prev.map((item, idx) => (idx === index ? { ...item, [field]: value } : item))
+      prev.map((item, idx) => {
+        if (idx !== index) return item
+        if (field === 'productName') {
+          const matched = catalogProducts.find((p) => p.name === value)
+          return {
+            ...item,
+            productName: value,
+            productId: matched?.id || item.productId,
+          }
+        }
+        return { ...item, [field]: value }
+      })
     )
   }
 
@@ -135,7 +203,6 @@ export function RecordWarehouseSellOutDrawer({
     const nextErrors: Record<string, string> = {}
     if (!reportingMonth.trim()) nextErrors.month = t('sellOut.validation.monthRequired')
     if (!warehouseId) nextErrors.warehouse = t('sellOut.validation.warehouseRequired')
-    if (!repId) nextErrors.rep = t('sellOut.validation.repRequired')
 
     if (items.length === 0) {
       nextErrors.items = t('sellOut.validation.atLeastOneProduct')
@@ -151,7 +218,7 @@ export function RecordWarehouseSellOutDrawer({
         }
         selectedProducts.add(it.productName)
 
-        const qty = parseInt(it.quantity, 10)
+        const qty = parseFloat(it.quantity)
         if (isNaN(qty) || qty <= 0) {
           nextErrors[`qty_${i}`] = t('sellOut.validation.positiveQty')
         }
@@ -162,39 +229,51 @@ export function RecordWarehouseSellOutDrawer({
     return Object.keys(nextErrors).length === 0
   }
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!validate()) return
 
-    const selectedWh = warehouses.find((w) => w.id === warehouseId)
-    const selectedRep = ALL_MOCK_REPS.find((r) => r.id === repId)
+    setSubmitError(null)
+    setIsSubmitting(true)
 
-    const cleanItems: SellOutReportItem[] = items.map((it) => {
-      const prod = catalogProducts.find((p) => p.name === it.productName)
-      return {
-        productName: it.productName,
-        productName_ar: prod?.name_ar,
-        quantity: parseInt(it.quantity, 10),
-      }
-    })
+    try {
+      const selectedWh = warehouses.find((w) => w.id === warehouseId)
+      const selectedRep = ALL_MOCK_REPS.find((r) => r.id === repId)
 
-    onSave({
-      id: existingReport?.id,
-      reportingMonth,
-      warehouseId,
-      warehouseCode: selectedWh?.code || 'WH-01',
-      warehouseName: selectedWh?.name || 'Warehouse',
-      warehouseName_ar: selectedWh?.name_ar,
-      area: selectedWh?.area || 'Area',
-      area_ar: selectedWh?.area_ar,
-      governorate: selectedWh?.governorate || selectedWh?.area || 'Governorate',
-      governorate_ar: selectedWh?.governorate_ar || selectedWh?.area_ar,
-      repId,
-      repName: selectedRep?.name || currentUserName,
-      repName_ar: selectedRep?.name,
-      items: cleanItems,
-      notes: notes.trim() || undefined,
-    })
+      const cleanItems = items.map((it) => {
+        const prod = catalogProducts.find((p) => p.name === it.productName || p.id === it.productId)
+        return {
+          productId: prod?.id || it.productId,
+          productName: it.productName,
+          productName_ar: prod?.name_ar,
+          quantity: parseFloat(it.quantity) || 0,
+          totalValueEgp: it.totalValueEgp.trim() ? parseFloat(it.totalValueEgp) : undefined,
+        }
+      })
+
+      await onSave({
+        id: existingReport?.id,
+        reportingMonth,
+        warehouseId,
+        distributorId: selectedWh?.distributor_id,
+        warehouseCode: selectedWh?.code || 'WH-01',
+        warehouseName: selectedWh?.name || 'Warehouse',
+        warehouseName_ar: selectedWh?.name_ar || undefined,
+        area: selectedWh?.governorate || 'Area',
+        area_ar: selectedWh?.governorate_ar || undefined,
+        governorate: selectedWh?.governorate || 'Governorate',
+        governorate_ar: selectedWh?.governorate_ar || undefined,
+        repId: repId || 'self',
+        repName: selectedRep?.name || currentUserName,
+        repName_ar: selectedRep?.name,
+        items: cleanItems,
+        notes: notes.trim() || undefined,
+      })
+    } catch (err: any) {
+      setSubmitError(err?.message || 'Failed to save sell-out report. Please try again.')
+    } finally {
+      setIsSubmitting(false)
+    }
   }
 
   const inputStyle = {
@@ -225,6 +304,21 @@ export function RecordWarehouseSellOutDrawer({
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px', padding: '0 4px' }}>
+        {submitError && (
+          <div
+            style={{
+              padding: '12px 14px',
+              borderRadius: '8px',
+              background: 'rgba(239, 68, 68, 0.1)',
+              border: '1px solid rgba(239, 68, 68, 0.3)',
+              color: '#ef4444',
+              fontSize: '13px',
+            }}
+          >
+            {submitError}
+          </div>
+        )}
+
         {/* Reporting Month & Warehouse */}
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
           <label style={labelStyle}>
@@ -249,37 +343,21 @@ export function RecordWarehouseSellOutDrawer({
               value={warehouseId}
               onChange={(e) => handleWarehouseChange(e.target.value)}
               style={inputStyle}
+              disabled={isLoadingMeta || warehouses.length === 0}
             >
-              {warehouses.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.code} · {lang === 'ar' ? w.name_ar : w.name} ({lang === 'ar' ? w.area_ar : w.area})
-                </option>
-              ))}
+              {warehouses.length === 0 ? (
+                <option value="">No external warehouses found</option>
+              ) : (
+                warehouses.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.code} · {lang === 'ar' && w.name_ar ? w.name_ar : w.name} ({w.distributor_name || 'Distributor'})
+                  </option>
+                ))
+              )}
             </select>
             {errors.warehouse && <FieldError message={errors.warehouse} />}
           </label>
         </div>
-
-        {/* Sales Representative */}
-        <label style={labelStyle}>
-          {t('sellOut.drawer.repSelect')} *
-          <select
-            value={repId}
-            onChange={(e) => setRepId(e.target.value)}
-            disabled={role === 'rep'}
-            style={{
-              ...inputStyle,
-              ...(role === 'rep' ? { opacity: 0.85, background: 'var(--surface-raised)', cursor: 'not-allowed' } : {}),
-            }}
-          >
-            {ALL_MOCK_REPS.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name} ({r.region})
-              </option>
-            ))}
-          </select>
-          {errors.rep && <FieldError message={errors.rep} />}
-        </label>
 
         {/* Multi-Product Entry Section */}
         <div
@@ -340,9 +418,10 @@ export function RecordWarehouseSellOutDrawer({
                     onChange={(e) => handleItemChange(idx, 'productName', e.target.value)}
                     style={inputStyle}
                   >
+                    <option value="">Select a product...</option>
                     {catalogProducts.map((p) => (
-                      <option key={p.code} value={p.name}>
-                        {lang === 'ar' ? (p.name_ar || p.name) : p.name}
+                      <option key={p.id} value={p.name}>
+                        {lang === 'ar' && p.name_ar ? p.name_ar : p.name}
                       </option>
                     ))}
                   </select>
@@ -354,7 +433,7 @@ export function RecordWarehouseSellOutDrawer({
                   <input
                     type="number"
                     min="1"
-                    placeholder={t('sellOut.drawer.quantityPlaceholder')}
+                    placeholder="Quantity"
                     value={line.quantity}
                     onChange={(e) => handleItemChange(idx, 'quantity', e.target.value)}
                     style={inputStyle}
@@ -362,20 +441,35 @@ export function RecordWarehouseSellOutDrawer({
                   {errors[`qty_${idx}`] && <FieldError message={errors[`qty_${idx}`]} />}
                 </div>
 
-                {/* Remove Line */}
+                {/* Value EGP (Optional) */}
+                <div style={{ flex: 1 }}>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    placeholder="EGP (Optional)"
+                    value={line.totalValueEgp}
+                    onChange={(e) => handleItemChange(idx, 'totalValueEgp', e.target.value)}
+                    style={inputStyle}
+                  />
+                </div>
+
+                {/* Remove Line Button */}
                 {items.length > 1 && (
                   <button
                     type="button"
                     onClick={() => handleRemoveLine(idx)}
-                    title={t('sellOut.drawer.removeProductRow')}
                     style={{
-                      background: 'transparent',
-                      border: 0,
+                      padding: '9px',
+                      borderRadius: '8px',
+                      border: 'none',
+                      background: 'rgba(239, 68, 68, 0.1)',
+                      color: '#ef4444',
                       cursor: 'pointer',
-                      color: 'var(--rose, #e11d48)',
-                      padding: '8px 4px',
-                      marginTop: '2px',
+                      display: 'grid',
+                      placeItems: 'center',
                     }}
+                    title={t('common.delete')}
                   >
                     <Trash2 size={16} />
                   </button>
@@ -385,13 +479,13 @@ export function RecordWarehouseSellOutDrawer({
           </div>
         </div>
 
-        {/* Visit Notes */}
+        {/* Optional Notes */}
         <label style={labelStyle}>
-          {t('sellOut.drawer.notesLabel')}
+          {t('sellOut.drawer.notes')}
           <textarea
+            rows={3}
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
-            rows={3}
             placeholder={t('sellOut.drawer.notesPlaceholder')}
             style={{ ...inputStyle, resize: 'vertical' }}
           />
@@ -401,18 +495,17 @@ export function RecordWarehouseSellOutDrawer({
         <div
           style={{
             display: 'flex',
+            alignItems: 'center',
             justifyContent: 'flex-end',
             gap: '10px',
-            marginTop: '12px',
-            paddingTop: '16px',
-            borderTop: '1px solid var(--border-soft)',
+            marginTop: '8px',
           }}
         >
-          <Button variant="secondary" onClick={onClose} type="button">
-            {t('sellOut.drawer.cancel')}
+          <Button variant="secondary" type="button" onClick={onClose} disabled={isSubmitting}>
+            {t('common.cancel')}
           </Button>
-          <Button variant="primary" type="submit">
-            {t('sellOut.drawer.submit')}
+          <Button variant="primary" type="submit" disabled={isSubmitting}>
+            {isSubmitting ? 'Saving...' : t('common.save')}
           </Button>
         </div>
       </form>

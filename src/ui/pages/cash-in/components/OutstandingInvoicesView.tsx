@@ -1,67 +1,54 @@
 'use client'
 
-import { useState, useMemo } from 'react'
-import { FileText, Calendar, Building, CreditCard, ChevronRight, User, AlertTriangle } from 'lucide-react'
+import { useMemo } from 'react'
+import { FileText, Building, CreditCard, ChevronRight } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
-import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
 import { useT } from '@/lib/i18n'
-import { formatCurrency, formatDate } from '@/lib/format'
-import {
-  type CollectionInvoice,
-  type PaymentRecord,
-  getInvoicePaymentSummary,
-} from '@/data/mock/cash-in'
+import { formatCurrency } from '@/lib/format'
+import type { DistributorARSummary } from '@/lib/cash-in/cash-in-service'
 
 export interface OutstandingInvoicesViewProps {
-  invoices: CollectionInvoice[]
-  payments: PaymentRecord[]
-  onCollectInvoice: (invoice: CollectionInvoice) => void
+  distributorSummary: DistributorARSummary[]
+  loading?: boolean
+  onCollect: (distributorId: string) => void
   searchQuery: string
-  role?: 'admin' | 'rep'
-  currentUserName?: string
 }
 
 export function OutstandingInvoicesView({
-  invoices,
-  payments,
-  onCollectInvoice,
+  distributorSummary,
+  loading = false,
+  onCollect,
   searchQuery,
-  role = 'admin',
-  currentUserName = 'Alex Morgan',
 }: OutstandingInvoicesViewProps) {
   const { t, lang } = useT()
 
-  // Calculate summaries for each invoice
-  const openInvoiceSummaries = useMemo(() => {
-    return invoices
-      .map((inv) => getInvoicePaymentSummary(inv, payments))
-      .filter((s) => s.remainingBalance > 0)
-      .filter((s) => {
-        // Role Scoping
-        if (role === 'rep' && s.invoice.repName.toLowerCase() !== currentUserName.toLowerCase()) {
-          return false
-        }
-        // Search Query
-        if (searchQuery) {
-          const q = searchQuery.toLowerCase()
-          const matchNum = s.invoice.invoiceNumber.toLowerCase().includes(q)
-          const matchCust = s.invoice.customerName.toLowerCase().includes(q) || (s.invoice.customerName_ar && s.invoice.customerName_ar.toLowerCase().includes(q))
-          const matchRep = s.invoice.repName.toLowerCase().includes(q)
-          if (!matchNum && !matchCust && !matchRep) return false
-        }
-        return true
+  const filteredDistributors = useMemo(() => {
+    return distributorSummary
+      .filter((d) => Number(d.outstanding) > 0)
+      .filter((d) => {
+        if (!searchQuery) return true
+        const q = searchQuery.toLowerCase()
+        return d.distributor_name.toLowerCase().includes(q)
       })
-      .sort((a, b) => new Date(a.invoice.dueDate).getTime() - new Date(b.invoice.dueDate).getTime())
-  }, [invoices, payments, searchQuery, role, currentUserName])
+      .sort((a, b) => Number(b.outstanding) - Number(a.outstanding))
+  }, [distributorSummary, searchQuery])
 
-  if (openInvoiceSummaries.length === 0) {
+  if (loading) {
+    return (
+      <div style={{ textAlign: 'center', padding: '48px', color: 'var(--muted-text)' }}>
+        {lang === 'ar' ? 'جاري تحميل البيانات المستحقة...' : 'Loading outstanding balances...'}
+      </div>
+    )
+  }
+
+  if (filteredDistributors.length === 0) {
     return (
       <EmptyState
         message={
           lang === 'ar'
-            ? 'لا توجد فواتير مستحقة — جميع الفواتير في النطاق المحدد مسددة بالكامل.'
-            : 'No outstanding invoices — all invoices in this scope are fully settled or do not match your filter criteria.'
+            ? 'لا توجد مبالغ مستحقة — جميع الذمم مسددة بالكامل.'
+            : 'No outstanding receivables — all balances are fully settled.'
         }
       />
     )
@@ -69,13 +56,14 @@ export function OutstandingInvoicesView({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-      {openInvoiceSummaries.map((summary) => {
-        const inv = summary.invoice
-        const customerDisplay = lang === 'ar' && inv.customerName_ar ? inv.customerName_ar : inv.customerName
+      {filteredDistributors.map((dist) => {
+        const outstanding = Number(dist.outstanding)
+        const overdue = Number(dist.overdue)
+        const isOverdue = overdue > 0
 
         return (
           <div
-            key={inv.id}
+            key={dist.distributor_id}
             className="collection-item"
             style={{
               display: 'flex',
@@ -84,85 +72,89 @@ export function OutstandingInvoicesView({
               padding: '16px 20px',
               borderRadius: '16px',
               background: 'var(--card-bg, #ffffff)',
-              border: summary.isOverdue
+              border: isOverdue
                 ? '1px solid rgba(225, 29, 72, 0.3)'
                 : '1px solid var(--border-card, #e2e8f0)',
               flexWrap: 'wrap',
               gap: '14px',
-              transition: 'transform 0.15s ease',
             }}
           >
-            {/* Invoice & Customer */}
+            {/* Distributor Info */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flex: '1 1 240px' }}>
               <div
                 className="item-icon"
                 style={{
-                  background: summary.isOverdue ? 'rgba(225, 29, 72, 0.1)' : 'rgba(2, 132, 199, 0.08)',
-                  color: summary.isOverdue ? 'var(--rose, #e11d48)' : 'var(--sky, #0284c7)',
+                  width: '40px',
+                  height: '40px',
+                  borderRadius: '12px',
+                  display: 'grid',
+                  placeItems: 'center',
+                  background: isOverdue ? 'rgba(225, 29, 72, 0.1)' : 'rgba(2, 132, 199, 0.08)',
+                  color: isOverdue ? 'var(--rose, #e11d48)' : 'var(--sky, #0284c7)',
                 }}
               >
-                <FileText size={18} />
+                <Building size={20} />
               </div>
               <div>
-                <strong style={{ fontSize: '15px', color: 'var(--heading-text)' }}>
-                  {inv.invoiceNumber}
+                <strong style={{ fontSize: '15px', color: 'var(--heading-text)', display: 'block' }}>
+                  {dist.distributor_name}
                 </strong>
-                <span style={{ fontSize: '12.5px', color: 'var(--muted-text)', marginTop: '2px' }}>
-                  {customerDisplay}
+                <span style={{ fontSize: '12px', color: 'var(--muted-text)', marginTop: '2px', display: 'block' }}>
+                  {dist.receipt_count} {lang === 'ar' ? 'إيصالات سابقة' : 'previous receipts'}
                 </span>
               </div>
             </div>
 
-            {/* Rep & Due Date */}
-            <div style={{ flex: '1 1 180px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <Calendar size={13} style={{ color: summary.isOverdue ? 'var(--rose, #e11d48)' : 'var(--muted-text)' }} />
-                <span style={{ fontSize: '12.5px', fontWeight: 600, color: summary.isOverdue ? 'var(--rose, #e11d48)' : 'var(--heading-text)' }}>
-                  {t('cashIn.outstanding.dueDate')}: {formatDate(inv.dueDate, lang)}
-                </span>
+            {/* Financial Totals */}
+            <div style={{ flex: '1 1 200px' }}>
+              <div style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+                {lang === 'ar' ? 'إجمالي المفوتر:' : 'Total Invoiced:'} {formatCurrency(Number(dist.total_invoiced), 'EGP', lang)}
               </div>
-              <span style={{ fontSize: '11.5px', color: 'var(--muted-text)', marginTop: '2px', display: 'block' }}>
-                {inv.repName} {summary.isOverdue && `· +${summary.daysOverdue} ${t('cashIn.outstanding.daysOverdue')}`}
-              </span>
+              <div style={{ fontSize: '12px', color: 'var(--emerald, #10b981)', marginTop: '2px' }}>
+                {lang === 'ar' ? 'المسدد:' : 'Paid:'} {formatCurrency(Number(dist.total_paid), 'EGP', lang)}
+              </div>
             </div>
 
             {/* Balances */}
             <div style={{ textAlign: 'end', minWidth: '150px' }}>
               <span style={{ fontSize: '11px', color: 'var(--muted-text)', display: 'block' }}>
-                {t('cashIn.drawer.remainingBalance')} / {t('cashIn.drawer.originalAmount')}
+                {lang === 'ar' ? 'الرصيد المستحق' : 'Outstanding Balance'}
               </span>
               <strong
                 style={{
-                  fontSize: '15px',
-                  color: summary.isOverdue ? 'var(--rose, #e11d48)' : 'var(--navy, #1B3554)',
+                  fontSize: '16px',
+                  color: isOverdue ? 'var(--rose, #e11d48)' : 'var(--navy, #1B3554)',
                   display: 'block',
                 }}
               >
-                {formatCurrency(summary.remainingBalance, 'EGP', lang)}
+                {formatCurrency(outstanding, 'EGP', lang)}
               </strong>
-              <span style={{ fontSize: '11.5px', color: 'var(--muted-text)' }}>
-                {lang === 'ar' ? 'سدد:' : 'Paid:'} {formatCurrency(summary.paidAmount, 'EGP', lang)} ({formatCurrency(inv.originalAmount, 'EGP', lang)})
-              </span>
+              {isOverdue && (
+                <span style={{ fontSize: '11px', color: 'var(--rose, #e11d48)', fontWeight: 600 }}>
+                  {lang === 'ar' ? 'متأخرات:' : 'Overdue:'} {formatCurrency(overdue, 'EGP', lang)}
+                </span>
+              )}
             </div>
 
-            {/* Status & Quick Action */}
+            {/* Quick Action */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-              <StatusPill status={summary.paymentStatus} />
-
               <Button
                 type="button"
-                variant="secondary"
-                onClick={() => onCollectInvoice(inv)}
+                variant="primary"
+                onClick={() => onCollect(dist.distributor_id)}
                 style={{
-                  height: '34px',
-                  padding: '0 12px',
-                  fontSize: '12px',
+                  height: '36px',
+                  padding: '0 14px',
+                  fontSize: '12.5px',
                   fontWeight: 600,
                   whiteSpace: 'nowrap',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
                 }}
               >
-                <CreditCard size={13} style={{ marginInlineEnd: '5px' }} />
-                {t('cashIn.outstanding.actionPay')}
+                <CreditCard size={14} />
+                <span>{lang === 'ar' ? 'تحصيل نقد' : 'Collect Cash'}</span>
               </Button>
             </div>
           </div>
